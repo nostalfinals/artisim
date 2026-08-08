@@ -2,6 +2,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{Duration, Instant};
 
 use rand::{RngExt, SeedableRng, rng, rngs::StdRng};
 
@@ -637,6 +638,7 @@ fn quantile(sorted_values: &[f64], probability: f64) -> f64 {
 }
 
 const TRIAL_STREAM_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
+const PROGRESS_REPORT_INTERVAL: Duration = Duration::from_millis(50);
 
 pub fn derive_trial_seed(base_seed: u64, trial_index: usize) -> u64 {
     split_mix_64(base_seed.wrapping_add((trial_index as u64).wrapping_mul(TRIAL_STREAM_MULTIPLIER)))
@@ -679,8 +681,11 @@ where
         .expect("validated domain must be present");
     let total_trials = request.trial_count();
     let base_seed = request.seed().unwrap_or_else(random_seed);
-    let mut claims = Vec::with_capacity(total_trials);
+    // Avoid reserving hundreds of megabytes before a large job has even observed
+    // cancellation. The vector grows normally for ordinary runs.
+    let mut claims = Vec::with_capacity(total_trials.min(16_384));
     let progress_interval = (total_trials / 100).max(1);
+    let mut last_progress_report = Instant::now();
 
     report_progress(SimulationProgress::new(0, total_trials));
     for trial_index in 0..total_trials {
@@ -709,8 +714,12 @@ where
         claims.push(trial_claims);
 
         let completed_trials = trial_index + 1;
-        if completed_trials == total_trials || completed_trials % progress_interval == 0 {
+        if completed_trials == total_trials
+            || (completed_trials % progress_interval == 0
+                && last_progress_report.elapsed() >= PROGRESS_REPORT_INTERVAL)
+        {
             report_progress(SimulationProgress::new(completed_trials, total_trials));
+            last_progress_report = Instant::now();
         }
     }
 

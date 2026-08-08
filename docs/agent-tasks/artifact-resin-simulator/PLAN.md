@@ -226,7 +226,7 @@ The application refreshes Simplified Chinese highest-level artifact domains and 
 - Slice 1.
 
 ### Slice 6 — Deliver the complete resilient desktop workflow
-**Status:** Pending
+**Status:** Complete
 
 **Outcome**
 The finished Chinese desktop workflow coherently exposes domain, main-stat, substat, off-set, Strongbox, simulation, persistence, validation, and result behavior in the approved dark two-column layout.
@@ -253,6 +253,12 @@ The finished Chinese desktop workflow coherently exposes domain, main-stat, subs
 - `cargo clippy --all-targets --all-features -- -D warnings` — enforces warning-free code across all targets and features.
 - `cargo build --release` — proves the optimized native desktop binary links; this is the strongest autonomous substitute for manually operating the GUI in the available headless environment.
 - `git diff --check` — verifies no whitespace errors remain in code or documentation.
+
+**Result**
+- Completed work: Integrated the Chinese dark two-column workflow around the shared target configuration; added versioned atomic per-user configuration persistence with safe fallback; made configuration edits revision-aware; isolated immutable simulation snapshots with job identity, throttled progress, cancellation, and stale-result protection; added bounded trial input, accessible labeled controls, responsive scrolling/resizing, integrated state-machine regressions, and repository README documentation.
+- Validation: `cargo fmt --check`, `cargo test --all-targets --all-features` (52 tests), `cargo clippy --all-targets --all-features -- -D warnings`, `cargo build --release`, `git diff --check`, and the required reference-image presence check passed. Automated checks used no live services or display server.
+- Independent review: Round 1 found F1 (semantically invalid persisted state was not restored to defaults), F2 (exported mutable input accessors bypassed revision/persistence), and F3 (Windows configuration replacement removed the destination before rename); all were fixed within Slice 6. Round 2 verified F1/F2/F3 and found no repair-induced findings. Round 3 verified the final cancellation race repair and reconfirmed F1/F2/F3; no repair-induced findings remained. No unresolved findings.
+- Deviations: None. Native GUI rendering and Windows/macOS runtime behavior were not manually exercised in the headless Linux environment; Windows replacement logic was independently inspected.
 
 **Dependencies**
 - Slice 3.

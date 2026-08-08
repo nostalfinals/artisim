@@ -4,11 +4,13 @@ mod catalog_refresh;
 mod config;
 mod constants;
 mod feasibility;
+mod persistence;
 mod simulation;
 mod substats;
 
 pub use app::{
-    AppState, CatalogRefreshStartError, CatalogRefreshState, ResinApp, RunStatus, StartError,
+    AppState, CatalogRefreshStartError, CatalogRefreshState, MAX_TRIAL_COUNT, ResinApp, RunStatus,
+    StartError,
 };
 pub use catalog::{
     ArtifactDomain, ArtifactSet, ArtifactSetId, Catalog, CatalogError, DomainId, bundled_catalog,
@@ -32,6 +34,9 @@ pub use constants::{
 pub use feasibility::{
     FeasibilityReport, attainable_roll_vectors, check_reachability, combination_feasible,
     combination_feasible_with_off_set, combination_feasible_with_offset,
+};
+pub use persistence::{
+    AppConfigError, AppConfigStore, CONFIG_FILE_NAME, ConfigurationStore, PersistedConfiguration,
 };
 pub use simulation::{
     AggregationError, ArtifactDrop, ArtifactError, CancellationToken, CompletedStatistics,

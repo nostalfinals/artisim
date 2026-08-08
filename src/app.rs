@@ -9,11 +9,13 @@ use crate::catalog_refresh::{
     CatalogCache, CatalogMetadata, CatalogOrigin, CatalogRefreshConfig, CatalogRefreshError,
     CatalogRefresher,
 };
+use crate::config::validate_target_config;
 use crate::config::{
     MainStat, OffSetArtifact, Slot, SlotMainStats, TargetConfig, TrialRequest, ValidationError,
 };
 use crate::constants::{DEFAULT_TRIAL_COUNT, legal_main_stats};
 use crate::feasibility::check_reachability;
+use crate::persistence::{AppConfigError, AppConfigStore, PersistedConfiguration};
 use crate::simulation::{
     CancellationToken, CompletedStatistics, SimulationProgress, SimulationResult, run_simulation,
 };
@@ -27,10 +29,13 @@ pub enum RunStatus {
     Canceled,
 }
 
+pub const MAX_TRIAL_COUNT: usize = 100_000_000;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StartError {
     AlreadyRunning,
     InvalidTrialCount,
+    TrialCountOutOfRange { maximum: usize },
     InvalidSeed,
     Validation(Vec<ValidationError>),
 }
@@ -43,14 +48,22 @@ pub enum CatalogRefreshStartError {
 }
 
 struct RunningSimulation {
+    job_id: u64,
+    configuration_revision: u64,
     cancellation: CancellationToken,
     receiver: mpsc::Receiver<WorkerMessage>,
     _worker: JoinHandle<()>,
 }
 
 enum WorkerMessage {
-    Progress(SimulationProgress),
-    Finished(Result<SimulationResult, Vec<ValidationError>>),
+    Progress {
+        job_id: u64,
+        progress: SimulationProgress,
+    },
+    Finished {
+        job_id: u64,
+        result: Result<SimulationResult, Vec<ValidationError>>,
+    },
 }
 
 struct RunningCatalogRefresh {
@@ -69,6 +82,11 @@ pub enum CatalogRefreshState {
 pub struct AppState {
     catalog: Arc<Catalog>,
     catalog_metadata: CatalogMetadata,
+    config_store: Option<AppConfigStore>,
+    persistence_error: Option<String>,
+    configuration_revision: u64,
+    next_job_id: u64,
+    last_result_job_id: Option<u64>,
     catalog_refresh_state: CatalogRefreshState,
     catalog_refresh_error: Option<String>,
     catalog_refresh: Option<RunningCatalogRefresh>,
@@ -100,6 +118,26 @@ impl AppState {
     }
 
     pub fn new_with_catalog_metadata(catalog: Catalog, metadata: CatalogMetadata) -> Self {
+        Self::new_internal(catalog, metadata, None)
+    }
+
+    pub fn new_with_store(catalog: Catalog, store: Option<AppConfigStore>) -> Self {
+        Self::new_internal(catalog, CatalogMetadata::bundled(), store)
+    }
+
+    pub fn new_with_catalog_metadata_and_store(
+        catalog: Catalog,
+        metadata: CatalogMetadata,
+        store: Option<AppConfigStore>,
+    ) -> Self {
+        Self::new_internal(catalog, metadata, store)
+    }
+
+    fn new_internal(
+        catalog: Catalog,
+        metadata: CatalogMetadata,
+        config_store: Option<AppConfigStore>,
+    ) -> Self {
         let (domain_id, target_set_id) = {
             let domain = catalog
                 .domains()
@@ -107,9 +145,14 @@ impl AppState {
                 .expect("an application catalog must contain a domain");
             (domain.id().clone(), domain.sets()[0].id().clone())
         };
-        Self {
+        let mut state = Self {
             catalog: Arc::new(catalog),
             catalog_metadata: metadata,
+            config_store,
+            persistence_error: None,
+            configuration_revision: 0,
+            next_job_id: 0,
+            last_result_job_id: None,
             catalog_refresh_state: CatalogRefreshState::Idle,
             catalog_refresh_error: None,
             catalog_refresh: None,
@@ -138,7 +181,22 @@ impl AppState {
             validation_errors: Vec::new(),
             start_error: None,
             running: None,
+        };
+
+        if let Some(store) = state.config_store.clone() {
+            match store.load() {
+                Ok(configuration) => {
+                    if !state.restore_configuration(configuration) {
+                        state.persistence_error = Some(
+                            "已保存的配置与当前目录或概率规则不兼容，已恢复默认配置".to_string(),
+                        );
+                    }
+                }
+                Err(AppConfigError::Missing) => {}
+                Err(error) => state.persistence_error = Some(error.to_string()),
+            }
         }
+        state
     }
 
     pub fn catalog(&self) -> &Catalog {
@@ -169,6 +227,46 @@ impl AppState {
         self.catalog_refresh.is_some()
     }
 
+    pub fn persistence_error(&self) -> Option<&str> {
+        self.persistence_error.as_deref()
+    }
+
+    pub const fn configuration_revision(&self) -> u64 {
+        self.configuration_revision
+    }
+
+    pub fn active_job_id(&self) -> Option<u64> {
+        self.running.as_ref().map(|running| running.job_id)
+    }
+
+    pub fn last_result_job_id(&self) -> Option<u64> {
+        self.last_result_job_id
+    }
+
+    pub fn running_configuration_is_current(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_none_or(|running| running.configuration_revision == self.configuration_revision)
+    }
+
+    pub fn persisted_configuration(&self) -> PersistedConfiguration {
+        PersistedConfiguration::new(
+            self.domain_id.clone(),
+            self.target_set_id.clone(),
+            self.main_stats,
+            self.substat_selected,
+            self.substat_inputs.clone(),
+            self.off_set_enabled,
+            self.strongbox_enabled,
+            self.off_set_slot,
+            self.off_set_main_stat,
+            self.off_set_substats,
+            self.off_set_value_inputs.clone(),
+            self.trial_count_input.clone(),
+            self.seed_input.clone(),
+        )
+    }
+
     pub fn selected_domain_id(&self) -> &DomainId {
         &self.domain_id
     }
@@ -190,13 +288,17 @@ impl AppState {
     }
 
     pub fn set_strongbox_enabled(&mut self, enabled: bool) {
-        self.strongbox_enabled = enabled;
-        self.clear_configuration_errors();
+        if self.strongbox_enabled != enabled {
+            self.strongbox_enabled = enabled;
+            self.configuration_changed();
+        }
     }
 
     pub fn set_off_set_enabled(&mut self, enabled: bool) {
-        self.off_set_enabled = enabled;
-        self.clear_configuration_errors();
+        if self.off_set_enabled != enabled {
+            self.off_set_enabled = enabled;
+            self.configuration_changed();
+        }
     }
 
     pub fn off_set_slot(&self) -> Slot {
@@ -204,11 +306,17 @@ impl AppState {
     }
 
     pub fn set_off_set_slot(&mut self, slot: Slot) {
-        self.off_set_slot = slot;
+        let mut changed = self.off_set_slot != slot;
+        if self.off_set_slot != slot {
+            self.off_set_slot = slot;
+        }
         if !legal_main_stats(slot).contains(&self.off_set_main_stat) {
             self.off_set_main_stat = legal_main_stats(slot)[0];
+            changed = true;
         }
-        self.clear_configuration_errors();
+        if changed {
+            self.configuration_changed();
+        }
     }
 
     pub fn off_set_main_stat(&self) -> MainStat {
@@ -216,9 +324,11 @@ impl AppState {
     }
 
     pub fn set_off_set_main_stat(&mut self, main_stat: MainStat) {
-        if legal_main_stats(self.off_set_slot).contains(&main_stat) {
+        if legal_main_stats(self.off_set_slot).contains(&main_stat)
+            && self.off_set_main_stat != main_stat
+        {
             self.off_set_main_stat = main_stat;
-            self.clear_configuration_errors();
+            self.configuration_changed();
         }
     }
 
@@ -227,52 +337,55 @@ impl AppState {
     }
 
     pub fn set_off_set_substat(&mut self, index: usize, stat: Substat) {
-        self.off_set_substats[index] = stat;
-        self.clear_configuration_errors();
+        if self.off_set_substats[index] != stat {
+            self.off_set_substats[index] = stat;
+            self.configuration_changed();
+        }
     }
 
     pub fn off_set_value_input(&self, index: usize) -> &str {
         &self.off_set_value_inputs[index]
     }
 
-    pub fn off_set_value_input_mut(&mut self, index: usize) -> &mut String {
-        &mut self.off_set_value_inputs[index]
-    }
-
     pub fn set_off_set_value_input(&mut self, index: usize, value: impl Into<String>) {
-        self.off_set_value_inputs[index] = value.into();
-        self.clear_configuration_errors();
+        let value = value.into();
+        if self.off_set_value_inputs[index] != value {
+            self.off_set_value_inputs[index] = value;
+            self.configuration_changed();
+        }
     }
 
     pub fn trial_count_input(&self) -> &str {
         &self.trial_count_input
     }
 
-    pub fn trial_count_input_mut(&mut self) -> &mut String {
-        &mut self.trial_count_input
-    }
-
     pub fn seed_input(&self) -> &str {
         &self.seed_input
     }
 
-    pub fn seed_input_mut(&mut self) -> &mut String {
-        &mut self.seed_input
-    }
-
     pub fn set_trial_count_input(&mut self, value: impl Into<String>) {
-        self.trial_count_input = value.into();
+        let value = value.into();
+        if self.trial_count_input != value {
+            self.trial_count_input = value;
+            self.configuration_changed();
+        }
     }
 
     pub fn set_seed_input(&mut self, value: impl Into<String>) {
-        self.seed_input = value.into();
+        let value = value.into();
+        if self.seed_input != value {
+            self.seed_input = value;
+            self.configuration_changed();
+        }
     }
 
     pub fn set_domain(&mut self, domain_id: DomainId) {
-        if let Some(domain) = self.catalog.domain(&domain_id) {
+        if let Some(domain) = self.catalog.domain(&domain_id)
+            && self.domain_id != domain_id
+        {
             self.domain_id = domain_id;
             self.target_set_id = domain.sets()[0].id().clone();
-            self.clear_configuration_errors();
+            self.configuration_changed();
         }
     }
 
@@ -281,16 +394,17 @@ impl AppState {
             .catalog
             .domain(&self.domain_id)
             .is_some_and(|domain| domain.sets().iter().any(|set| set.id() == &target_set_id))
+            && self.target_set_id != target_set_id
         {
             self.target_set_id = target_set_id;
-            self.clear_configuration_errors();
+            self.configuration_changed();
         }
     }
 
     pub fn set_main_stat(&mut self, slot: Slot, main_stat: MainStat) {
-        if legal_main_stats(slot).contains(&main_stat) {
+        if legal_main_stats(slot).contains(&main_stat) && self.main_stats.get(slot) != main_stat {
             self.main_stats[slot] = main_stat;
-            self.clear_configuration_errors();
+            self.configuration_changed();
         }
     }
 
@@ -299,21 +413,22 @@ impl AppState {
     }
 
     pub fn set_substat_selected(&mut self, stat: Substat, selected: bool) {
-        self.substat_selected[stat.index()] = selected;
-        self.clear_configuration_errors();
+        if self.substat_selected[stat.index()] != selected {
+            self.substat_selected[stat.index()] = selected;
+            self.configuration_changed();
+        }
     }
 
     pub fn substat_baseline_input(&self, stat: Substat) -> &str {
         &self.substat_inputs[stat.index()]
     }
 
-    pub fn substat_baseline_input_mut(&mut self, stat: Substat) -> &mut String {
-        &mut self.substat_inputs[stat.index()]
-    }
-
     pub fn set_substat_baseline_input(&mut self, stat: Substat, value: impl Into<String>) {
-        self.substat_inputs[stat.index()] = value.into();
-        self.clear_configuration_errors();
+        let value = value.into();
+        if self.substat_inputs[stat.index()] != value {
+            self.substat_inputs[stat.index()] = value;
+            self.configuration_changed();
+        }
     }
 
     pub fn substat_baselines(&self) -> SubstatBaselines {
@@ -357,10 +472,134 @@ impl AppState {
         self.last_result.as_ref()
     }
 
-    fn clear_configuration_errors(&mut self) {
+    fn configuration_changed(&mut self) {
+        self.configuration_revision = self.configuration_revision.wrapping_add(1);
         self.validation_errors.clear();
         self.start_error = None;
         self.warnings.clear();
+        self.last_result = None;
+        self.last_result_job_id = None;
+        self.persistence_error = None;
+        if self.running.is_none() {
+            self.status = RunStatus::Ready;
+            self.progress = None;
+        }
+        self.persist_configuration_if_valid();
+    }
+
+    fn parse_trial_count(&self) -> Result<usize, StartError> {
+        match self.trial_count_input.trim().parse::<u64>() {
+            Ok(count) if count > 0 && count <= MAX_TRIAL_COUNT as u64 => Ok(count as usize),
+            Ok(0) => Err(StartError::InvalidTrialCount),
+            Ok(_) => Err(StartError::TrialCountOutOfRange {
+                maximum: MAX_TRIAL_COUNT,
+            }),
+            Err(_) => Err(StartError::InvalidTrialCount),
+        }
+    }
+
+    fn parse_seed(&self) -> Result<Option<u64>, StartError> {
+        if self.seed_input.trim().is_empty() {
+            Ok(None)
+        } else {
+            self.seed_input
+                .trim()
+                .parse::<u64>()
+                .map(Some)
+                .map_err(|_| StartError::InvalidSeed)
+        }
+    }
+
+    fn build_target_config(
+        &self,
+        substat_baselines: SubstatBaselines,
+        off_set: Option<OffSetArtifact>,
+    ) -> TargetConfig {
+        TargetConfig::with_off_set(
+            self.domain_id.clone(),
+            self.target_set_id.clone(),
+            self.main_stats,
+            substat_baselines,
+            off_set,
+        )
+        .with_strongbox_enabled(self.strongbox_enabled)
+    }
+
+    fn current_valid_target_config(&self) -> Result<TargetConfig, Vec<ValidationError>> {
+        let substat_baselines = self.parse_substat_baselines()?;
+        let off_set = self.parse_off_set()?;
+        let config = self.build_target_config(substat_baselines, off_set);
+        validate_target_config(&self.catalog, &config).map(|()| config)
+    }
+
+    fn persist_configuration_if_valid(&mut self) {
+        let Some(store) = self.config_store.clone() else {
+            return;
+        };
+        if self.parse_trial_count().is_err() || self.parse_seed().is_err() {
+            return;
+        }
+        if self.current_valid_target_config().is_err() {
+            return;
+        }
+        match store.save(&self.persisted_configuration()) {
+            Ok(()) => self.persistence_error = None,
+            Err(error) => self.persistence_error = Some(error.to_string()),
+        }
+    }
+
+    fn apply_persisted_configuration(&mut self, configuration: &PersistedConfiguration) {
+        self.domain_id = configuration.domain_id().clone();
+        self.target_set_id = configuration.target_set_id().clone();
+        self.main_stats = configuration.main_stats();
+        self.substat_selected = configuration.substat_selected();
+        self.substat_inputs = configuration.substat_inputs().clone();
+        self.off_set_enabled = configuration.off_set_enabled();
+        self.strongbox_enabled = configuration.strongbox_enabled();
+        self.off_set_slot = configuration.off_set_slot();
+        self.off_set_main_stat = configuration.off_set_main_stat();
+        self.off_set_substats = configuration.off_set_substats();
+        self.off_set_value_inputs = configuration.off_set_value_inputs().clone();
+        self.trial_count_input = configuration.trial_count_input().to_string();
+        self.seed_input = configuration.seed_input().to_string();
+    }
+
+    fn restore_configuration(&mut self, configuration: PersistedConfiguration) -> bool {
+        let previous = self.persisted_configuration();
+        let domain_id = configuration.domain_id().clone();
+        let Some(domain) = self.catalog.domain(&domain_id) else {
+            return false;
+        };
+        if !domain
+            .sets()
+            .iter()
+            .any(|set| set.id() == configuration.target_set_id())
+            || Slot::ALL
+                .into_iter()
+                .any(|slot| !legal_main_stats(slot).contains(&configuration.main_stats().get(slot)))
+        {
+            return false;
+        }
+        if configuration
+            .trial_count_input()
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .is_none_or(|count| count == 0 || count > MAX_TRIAL_COUNT as u64)
+            || (!configuration.seed_input().trim().is_empty()
+                && configuration.seed_input().trim().parse::<u64>().is_err())
+        {
+            return false;
+        }
+
+        self.apply_persisted_configuration(&configuration);
+
+        let Ok(target_config) = self.current_valid_target_config() else {
+            self.apply_persisted_configuration(&previous);
+            return false;
+        };
+        self.warnings = substat_warnings(&target_config);
+        true
     }
 
     fn parse_substat_baselines(&self) -> Result<SubstatBaselines, Vec<ValidationError>> {
@@ -495,7 +734,7 @@ impl AppState {
         self.catalog = Arc::new(catalog);
         self.domain_id = next_domain_id;
         self.target_set_id = next_set_id;
-        self.clear_configuration_errors();
+        self.configuration_changed();
     }
 
     pub fn start_simulation(&mut self) -> Result<(), StartError> {
@@ -505,24 +744,18 @@ impl AppState {
             return Err(error);
         }
 
-        let trial_count = match self.trial_count_input.trim().parse::<usize>() {
-            Ok(count) if count > 0 => count,
-            _ => {
-                let error = StartError::InvalidTrialCount;
+        let trial_count = match self.parse_trial_count() {
+            Ok(count) => count,
+            Err(error) => {
                 self.start_error = Some(error.clone());
                 return Err(error);
             }
         };
-        let seed = if self.seed_input.trim().is_empty() {
-            None
-        } else {
-            match self.seed_input.trim().parse::<u64>() {
-                Ok(seed) => Some(seed),
-                Err(_) => {
-                    let error = StartError::InvalidSeed;
-                    self.start_error = Some(error.clone());
-                    return Err(error);
-                }
+        let seed = match self.parse_seed() {
+            Ok(seed) => seed,
+            Err(error) => {
+                self.start_error = Some(error.clone());
+                return Err(error);
             }
         };
 
@@ -544,15 +777,8 @@ impl AppState {
                 return Err(error);
             }
         };
-        let config = TargetConfig::with_off_set(
-            self.domain_id.clone(),
-            self.target_set_id.clone(),
-            self.main_stats,
-            substat_baselines,
-            off_set,
-        )
-        .with_strongbox_enabled(self.strongbox_enabled);
-        if let Err(errors) = crate::validate_target_config(&self.catalog, &config) {
+        let config = self.build_target_config(substat_baselines, off_set);
+        if let Err(errors) = validate_target_config(&self.catalog, &config) {
             self.validation_errors = errors.clone();
             let error = StartError::Validation(errors);
             self.start_error = Some(error.clone());
@@ -560,23 +786,32 @@ impl AppState {
         }
 
         self.warnings = substat_warnings(&config);
+        self.persist_configuration_if_valid();
         let request = TrialRequest::new(config, trial_count, seed);
         let cancellation = CancellationToken::new();
         let worker_cancellation = cancellation.clone();
         let catalog = Arc::clone(&self.catalog);
+        self.next_job_id = self.next_job_id.wrapping_add(1);
+        let job_id = self.next_job_id;
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || {
             let result = run_simulation(request, &catalog, &worker_cancellation, |progress| {
-                let _ = sender.send(WorkerMessage::Progress(progress));
+                let _ = sender.send(WorkerMessage::Progress { job_id, progress });
             });
-            let _ = sender.send(WorkerMessage::Finished(result));
+            let _ = sender.send(WorkerMessage::Finished { job_id, result });
         });
 
+        // A new job owns a new progress stream and result. Never display a prior
+        // job's report while this job is running or after it is canceled.
+        self.last_result = None;
+        self.last_result_job_id = None;
         self.validation_errors.clear();
         self.start_error = None;
         self.status = RunStatus::Running;
         self.progress = Some(SimulationProgress::new(0, trial_count));
         self.running = Some(RunningSimulation {
+            job_id,
+            configuration_revision: self.configuration_revision,
             cancellation,
             receiver,
             _worker: worker,
@@ -592,41 +827,80 @@ impl AppState {
 
     pub fn poll(&mut self) {
         self.poll_catalog_refresh();
+        let Some((job_id, configuration_revision)) = self
+            .running
+            .as_ref()
+            .map(|running| (running.job_id, running.configuration_revision))
+        else {
+            return;
+        };
+
         let mut finished = None;
         if let Some(running) = &self.running {
             while let Ok(message) = running.receiver.try_recv() {
                 match message {
-                    WorkerMessage::Progress(progress) => self.progress = Some(progress),
-                    WorkerMessage::Finished(result) => finished = Some(result),
+                    WorkerMessage::Progress {
+                        job_id: message_job_id,
+                        progress,
+                    } if message_job_id == job_id => self.progress = Some(progress),
+                    WorkerMessage::Finished {
+                        job_id: message_job_id,
+                        result,
+                    } if message_job_id == job_id => finished = Some(result),
+                    WorkerMessage::Progress { .. } | WorkerMessage::Finished { .. } => {}
                 }
             }
         }
 
-        if let Some(result) = finished {
-            self.running.take();
-            match result {
-                Ok(SimulationResult::Completed(statistics)) => {
+        let Some(result) = finished else {
+            return;
+        };
+        let cancellation_requested = self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.cancellation.is_cancelled());
+        self.running.take();
+        let current_configuration = configuration_revision == self.configuration_revision;
+        match result {
+            Ok(SimulationResult::Completed(statistics))
+                if current_configuration && !cancellation_requested =>
+            {
+                self.progress = Some(SimulationProgress::new(
+                    statistics.completed_trials(),
+                    statistics.completed_trials(),
+                ));
+                self.last_result_job_id = Some(job_id);
+                self.last_result = Some(statistics);
+                self.status = RunStatus::Completed;
+            }
+            Ok(SimulationResult::Canceled { completed_trials }) if current_configuration => {
+                if let Some(progress) = self.progress {
                     self.progress = Some(SimulationProgress::new(
-                        statistics.completed_trials(),
-                        statistics.completed_trials(),
+                        completed_trials,
+                        progress.total_trials(),
                     ));
-                    self.last_result = Some(statistics);
-                    self.status = RunStatus::Completed;
                 }
-                Ok(SimulationResult::Canceled { completed_trials }) => {
-                    if let Some(progress) = self.progress {
-                        self.progress = Some(SimulationProgress::new(
-                            completed_trials,
-                            progress.total_trials(),
-                        ));
-                    }
-                    self.status = RunStatus::Canceled;
-                }
-                Err(errors) => {
-                    self.validation_errors = errors.clone();
-                    self.start_error = Some(StartError::Validation(errors));
-                    self.status = RunStatus::Ready;
-                }
+                self.status = RunStatus::Canceled;
+            }
+            Err(errors) if current_configuration => {
+                self.validation_errors = errors.clone();
+                self.start_error = Some(StartError::Validation(errors));
+                self.status = RunStatus::Ready;
+                self.progress = None;
+            }
+            // The form or catalog changed while the immutable worker snapshot was
+            // running, or cancellation was requested after the worker finished but
+            // before the UI consumed its message. Its report is deliberately
+            // discarded rather than being attributed to the newer configuration.
+            Ok(SimulationResult::Completed(_))
+                if current_configuration && cancellation_requested =>
+            {
+                self.status = RunStatus::Canceled;
+                self.progress = None;
+            }
+            Ok(SimulationResult::Completed(_)) | Ok(SimulationResult::Canceled { .. }) | Err(_) => {
+                self.status = RunStatus::Ready;
+                self.progress = None;
             }
         }
     }
@@ -637,6 +911,7 @@ impl Drop for AppState {
         if let Some(running) = &self.running {
             running.cancellation.cancel();
         }
+        self.persist_configuration_if_valid();
     }
 }
 
@@ -671,6 +946,16 @@ impl ResinApp {
         }
     }
 
+    pub fn new_with_catalog_metadata_and_store(
+        catalog: Catalog,
+        metadata: CatalogMetadata,
+        store: Option<AppConfigStore>,
+    ) -> Self {
+        Self {
+            state: AppState::new_with_catalog_metadata_and_store(catalog, metadata, store),
+        }
+    }
+
     pub fn start_catalog_refresh(&mut self) -> Result<(), CatalogRefreshStartError> {
         self.state.start_catalog_refresh()
     }
@@ -687,10 +972,20 @@ impl eframe::App for ResinApp {
 
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("圣遗物树脂模拟器");
+            ui.label("完整配置、可复现模拟与安全的目录/配置回退");
             ui.separator();
             ui.columns(2, |columns| {
-                draw_configuration(&mut columns[0], &mut self.state);
-                draw_results(&mut columns[1], &mut self.state);
+                egui::ScrollArea::vertical()
+                    .id_salt("configuration-scroll")
+                    .show(&mut columns[0], |ui| {
+                        draw_configuration(ui, &mut self.state);
+                    });
+                egui::ScrollArea::vertical().id_salt("results-scroll").show(
+                    &mut columns[1],
+                    |ui| {
+                        draw_results(ui, &mut self.state);
+                    },
+                );
             });
         });
 
@@ -736,6 +1031,13 @@ fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
         }
         CatalogRefreshState::Idle => ui.label(""),
     };
+    if let Some(error) = state.persistence_error() {
+        ui.colored_label(egui::Color32::YELLOW, format!("配置存储提示：{error}"));
+    }
+    ui.label("目录只提供名称和套装关系；概率规则始终使用内置模型。");
+
+    ui.separator();
+    ui.heading("秘境与目标套装");
     let domains = state.catalog().domains().to_vec();
     let mut selected_domain = state.selected_domain_id().clone();
     egui::ComboBox::from_label("秘境")
@@ -830,7 +1132,10 @@ fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
 
         for index in 0..4 {
             let mut substat = state.off_set_substat(index);
+            let mut value = state.off_set_value_input(index).to_string();
+            let mut value_changed = false;
             ui.horizontal(|ui| {
+                ui.label(format!("散件副属性 {}", index + 1));
                 egui::ComboBox::from_id_salt(("off-set-substat", index))
                     .selected_text(substat.name_zh())
                     .show_ui(ui, |ui| {
@@ -838,14 +1143,20 @@ fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
                             ui.selectable_value(&mut substat, stat, stat.name_zh());
                         }
                     });
-                ui.add(
-                    egui::TextEdit::singleline(state.off_set_value_input_mut(index))
-                        .desired_width(72.0),
-                );
+                value_changed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut value)
+                            .desired_width(88.0)
+                            .hint_text("0"),
+                    )
+                    .changed();
                 ui.label("实际数值");
             });
             if substat != state.off_set_substat(index) {
                 state.set_off_set_substat(index, substat);
+            }
+            if value_changed {
+                state.set_off_set_value_input(index, value);
             }
         }
     }
@@ -866,30 +1177,63 @@ fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     ui.separator();
-    ui.label("目标副属性（平均滚数）");
+    ui.heading("目标副属性");
+    ui.label("只筛选勾选的属性；输入全套装备所需的平均滚数，可使用小数。");
     for stat in Substat::ALL {
         let mut selected = state.is_substat_selected(stat);
+        let mut input = state.substat_baseline_input(stat).to_string();
+        let mut input_changed = false;
         ui.horizontal(|ui| {
             if ui.checkbox(&mut selected, stat.name_zh()).changed() {
                 state.set_substat_selected(stat, selected);
             }
-            let input = egui::TextEdit::singleline(state.substat_baseline_input_mut(stat))
-                .desired_width(72.0);
-            ui.add_enabled(selected, input);
+            input_changed = ui
+                .add_enabled(
+                    selected,
+                    egui::TextEdit::singleline(&mut input)
+                        .desired_width(88.0)
+                        .hint_text("平均滚数"),
+                )
+                .changed();
             ui.label("平均滚");
         });
+        if input_changed {
+            state.set_substat_baseline_input(stat, input);
+        }
     }
 
     ui.separator();
-    ui.label("模拟参数");
-    ui.horizontal(|ui| {
-        ui.label("试验次数");
-        ui.text_edit_singleline(state.trial_count_input_mut());
-    });
-    ui.horizontal(|ui| {
-        ui.label("随机种子（可选）");
-        ui.text_edit_singleline(state.seed_input_mut());
-    });
+    ui.heading("模拟参数");
+    let mut trial_count = state.trial_count_input().to_string();
+    if ui
+        .horizontal(|ui| {
+            ui.label("试验次数（1–100,000,000）");
+            ui.add(
+                egui::TextEdit::singleline(&mut trial_count)
+                    .desired_width(120.0)
+                    .hint_text("100000"),
+            )
+        })
+        .inner
+        .changed()
+    {
+        state.set_trial_count_input(trial_count);
+    }
+    let mut seed = state.seed_input().to_string();
+    if ui
+        .horizontal(|ui| {
+            ui.label("随机种子（可选）");
+            ui.add(
+                egui::TextEdit::singleline(&mut seed)
+                    .desired_width(120.0)
+                    .hint_text("留空为随机"),
+            )
+        })
+        .inner
+        .changed()
+    {
+        state.set_seed_input(seed);
+    }
     ui.horizontal(|ui| {
         if ui
             .add_enabled(!state.is_running(), egui::Button::new("开始模拟"))
@@ -916,6 +1260,12 @@ fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if state.start_error().is_some() {
         ui.colored_label(egui::Color32::LIGHT_RED, "模拟未启动，请检查输入");
+    }
+    if state.is_running() && !state.running_configuration_is_current() {
+        ui.colored_label(
+            egui::Color32::YELLOW,
+            "配置已更改；当前运行仍使用启动时的不可变配置。",
+        );
     }
 }
 
