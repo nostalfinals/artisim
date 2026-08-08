@@ -6,7 +6,7 @@
 
 ## Progress
 - [x] Slice 1 — Run a main-stat-only Resin simulation from the desktop app
-- [ ] Slice 2 — Target and validate whole-build enhanced substat baselines
+- [x] Slice 2 — Target and validate whole-build enhanced substat baselines
 - [ ] Slice 3 — Complete a target with one configured off-set artifact
 - [ ] Slice 4 — Recycle rejected five-stars through the Artifact Strongbox
 - [ ] Slice 5 — Refresh the catalog online with cache and bundled fallback
