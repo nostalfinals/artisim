@@ -29,17 +29,37 @@ impl Rational {
     }
 
     pub fn new(numerator: i128, denominator: i128) -> Self {
-        assert!(denominator != 0, "a rational denominator cannot be zero");
-        let (numerator, denominator) = if denominator < 0 {
-            (-numerator, -denominator)
+        Self::try_new(numerator, denominator)
+            .expect("a rational value cannot be represented by i128")
+    }
+
+    pub fn try_new(numerator: i128, denominator: i128) -> Option<Self> {
+        if denominator == 0 {
+            return None;
+        }
+        if numerator == 0 {
+            return Some(Self::zero());
+        }
+
+        // i128::MIN has no positive i128 counterpart. Reduce a factor of two
+        // first when possible; otherwise this fraction cannot be normalized.
+        let (mut numerator, mut denominator) = if denominator == i128::MIN {
+            if numerator % 2 != 0 {
+                return None;
+            }
+            (numerator / 2, denominator / 2)
         } else {
             (numerator, denominator)
         };
-        let divisor = gcd(numerator.unsigned_abs(), denominator as u128) as i128;
-        Self {
+        if denominator < 0 {
+            numerator = numerator.checked_neg()?;
+            denominator = denominator.checked_neg()?;
+        }
+        let divisor = i128::try_from(gcd(numerator.unsigned_abs(), denominator as u128)).ok()?;
+        Some(Self {
             numerator: numerator / divisor,
             denominator: denominator / divisor,
-        }
+        })
     }
 
     pub const fn numerator(self) -> i128 {
@@ -106,6 +126,18 @@ impl Rational {
             .map(|numerator| Self::new(numerator, self.denominator))
     }
 
+    pub fn checked_sub(self, rhs: Self) -> Option<Self> {
+        let denominator_gcd =
+            i128::try_from(gcd(self.denominator as u128, rhs.denominator as u128)).ok()?;
+        let left_factor = rhs.denominator / denominator_gcd;
+        let right_factor = self.denominator / denominator_gcd;
+        let left = self.numerator.checked_mul(left_factor)?;
+        let right = rhs.numerator.checked_mul(right_factor)?;
+        let numerator = left.checked_sub(right)?;
+        let denominator = right_factor.checked_mul(rhs.denominator)?;
+        Self::try_new(numerator, denominator)
+    }
+
     pub fn from_decimal_str(input: &str) -> Result<Self, RationalParseError> {
         let input = input.trim();
         if input.is_empty() {
@@ -117,7 +149,7 @@ impl Rational {
             if denominator == 0 {
                 return Err(RationalParseError::InvalidFormat);
             }
-            return Ok(Self::new(numerator, denominator));
+            return Self::try_new(numerator, denominator).ok_or(RationalParseError::OutOfRange);
         }
 
         let (negative, digits) = match input.as_bytes()[0] {
@@ -157,10 +189,8 @@ impl Rational {
         let numerator = whole_value
             .checked_add(fraction_value)
             .ok_or(RationalParseError::OutOfRange)?;
-        Ok(Self::new(
-            if negative { -numerator } else { numerator },
-            denominator,
-        ))
+        Self::try_new(if negative { -numerator } else { numerator }, denominator)
+            .ok_or(RationalParseError::OutOfRange)
     }
 }
 
@@ -460,7 +490,9 @@ impl Substat {
     }
 
     pub fn theoretical_max_single_artifact_value(self) -> Rational {
-        self.max_tier_value() * 9
+        // A four-line artifact has one initial roll and five +20 upgrades;
+        // concentrating every roll on one stat is the single-artifact maximum.
+        self.max_tier_value() * 6
     }
 }
 

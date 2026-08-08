@@ -141,12 +141,98 @@ impl Default for SlotMainStats {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OffSetSubstat {
+    stat: Substat,
+    value: Rational,
+}
+
+impl OffSetSubstat {
+    pub const fn new(stat: Substat, value: Rational) -> Self {
+        Self { stat, value }
+    }
+
+    pub const fn stat(&self) -> Substat {
+        self.stat
+    }
+
+    pub const fn value(&self) -> Rational {
+        self.value
+    }
+}
+
+impl From<(Substat, Rational)> for OffSetSubstat {
+    fn from((stat, value): (Substat, Rational)) -> Self {
+        Self::new(stat, value)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OffSetArtifact {
+    slot: Slot,
+    main_stat: MainStat,
+    substats: Vec<OffSetSubstat>,
+}
+
+impl OffSetArtifact {
+    pub fn new<I, S>(slot: Slot, main_stat: MainStat, substats: S) -> Self
+    where
+        I: Into<OffSetSubstat>,
+        S: IntoIterator<Item = I>,
+    {
+        Self {
+            slot,
+            main_stat,
+            substats: substats.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    pub fn slot(&self) -> Slot {
+        self.slot
+    }
+
+    pub const fn main_stat(&self) -> MainStat {
+        self.main_stat
+    }
+
+    pub fn substats(&self) -> &[OffSetSubstat] {
+        &self.substats
+    }
+
+    pub fn substat_value(&self, stat: Substat) -> Option<Rational> {
+        self.substats
+            .iter()
+            .find(|substat| substat.stat() == stat)
+            .map(OffSetSubstat::value)
+    }
+
+    pub fn normalized_rolls(&self, stat: Substat) -> Rational {
+        self.substats
+            .iter()
+            .filter(|substat| substat.stat() == stat)
+            .fold(Rational::zero(), |total, substat| {
+                total + substat.value() / stat.average_tier_value()
+            })
+    }
+
+    pub fn normalized_roll_vector(&self) -> [Rational; Substat::COUNT] {
+        std::array::from_fn(|index| self.normalized_rolls(Substat::ALL[index]))
+    }
+}
+
+// Keep the conventional spelling available to callers while using the task's
+// terminology in the primary type name.
+pub type OffsetArtifact = OffSetArtifact;
+pub type OffsetSubstat = OffSetSubstat;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TargetConfig {
     domain_id: DomainId,
     target_set_id: ArtifactSetId,
     main_stats: SlotMainStats,
     #[serde(default)]
     substat_baselines: SubstatBaselines,
+    #[serde(default)]
+    off_set: Option<OffSetArtifact>,
 }
 
 impl TargetConfig {
@@ -160,6 +246,7 @@ impl TargetConfig {
             target_set_id: target_set_id.into(),
             main_stats,
             substat_baselines: SubstatBaselines::empty(),
+            off_set: None,
         }
     }
 
@@ -174,7 +261,45 @@ impl TargetConfig {
             target_set_id: target_set_id.into(),
             main_stats,
             substat_baselines,
+            off_set: None,
         }
+    }
+
+    pub fn with_off_set(
+        domain_id: impl Into<DomainId>,
+        target_set_id: impl Into<ArtifactSetId>,
+        main_stats: SlotMainStats,
+        substat_baselines: SubstatBaselines,
+        off_set: Option<OffSetArtifact>,
+    ) -> Self {
+        Self {
+            domain_id: domain_id.into(),
+            target_set_id: target_set_id.into(),
+            main_stats,
+            substat_baselines,
+            off_set,
+        }
+    }
+
+    pub fn with_substat_baselines_and_off_set(
+        domain_id: impl Into<DomainId>,
+        target_set_id: impl Into<ArtifactSetId>,
+        main_stats: SlotMainStats,
+        substat_baselines: SubstatBaselines,
+        off_set: Option<OffSetArtifact>,
+    ) -> Self {
+        Self::with_off_set(
+            domain_id,
+            target_set_id,
+            main_stats,
+            substat_baselines,
+            off_set,
+        )
+    }
+
+    pub fn with_off_set_artifact(mut self, off_set: Option<OffSetArtifact>) -> Self {
+        self.off_set = off_set;
+        self
     }
 
     pub fn domain_id(&self) -> &DomainId {
@@ -191,6 +316,22 @@ impl TargetConfig {
 
     pub const fn substat_baselines(&self) -> SubstatBaselines {
         self.substat_baselines
+    }
+
+    pub fn off_set(&self) -> Option<&OffSetArtifact> {
+        self.off_set.as_ref()
+    }
+
+    pub fn off_set_artifact(&self) -> Option<&OffSetArtifact> {
+        self.off_set()
+    }
+
+    pub fn set_off_set(&mut self, off_set: Option<OffSetArtifact>) {
+        self.off_set = off_set;
+    }
+
+    pub fn set_off_set_artifact(&mut self, off_set: Option<OffSetArtifact>) {
+        self.set_off_set(off_set);
     }
 
     pub fn set_substat_baseline(&mut self, stat: Substat, baseline: Rational) {
@@ -239,6 +380,34 @@ pub enum ValidationError {
         slot: Slot,
         main_stat: MainStat,
     },
+    InvalidOffSetMainStat {
+        slot: Slot,
+        main_stat: MainStat,
+    },
+    InvalidOffSetSubstatCount {
+        count: usize,
+    },
+    DuplicateOffSetSubstat {
+        stat: Substat,
+    },
+    OffSetSubstatMatchesMainStat {
+        stat: Substat,
+        main_stat: MainStat,
+    },
+    InvalidOffSetSubstatInput {
+        index: usize,
+        stat: Substat,
+        input: String,
+    },
+    InvalidOffSetSubstatValue {
+        stat: Substat,
+        value: Rational,
+    },
+    OffSetSubstatValueExceedsMaximum {
+        stat: Substat,
+        value: Rational,
+        maximum: Rational,
+    },
     InvalidSubstatBaseline {
         stat: Substat,
         baseline: Rational,
@@ -261,9 +430,17 @@ pub enum ValidationError {
 impl ValidationError {
     pub fn slot(&self) -> Option<Slot> {
         match self {
-            Self::IllegalMainStat { slot, .. } => Some(*slot),
+            Self::IllegalMainStat { slot, .. } | Self::InvalidOffSetMainStat { slot, .. } => {
+                Some(*slot)
+            }
             Self::UnknownDomain(_)
             | Self::TargetSetNotInDomain(_)
+            | Self::InvalidOffSetSubstatCount { .. }
+            | Self::DuplicateOffSetSubstat { .. }
+            | Self::OffSetSubstatMatchesMainStat { .. }
+            | Self::InvalidOffSetSubstatInput { .. }
+            | Self::InvalidOffSetSubstatValue { .. }
+            | Self::OffSetSubstatValueExceedsMaximum { .. }
             | Self::InvalidSubstatBaseline { .. }
             | Self::InvalidSubstatBaselineInput { .. }
             | Self::UnreachableSubstatBaseline { .. }
@@ -298,6 +475,52 @@ pub fn validate_target_config(
         let main_stat = config.main_stats().get(slot);
         if !legal_main_stats(slot).contains(&main_stat) {
             errors.push(ValidationError::IllegalMainStat { slot, main_stat });
+        }
+    }
+
+    if let Some(off_set) = config.off_set() {
+        if !legal_main_stats(off_set.slot()).contains(&off_set.main_stat()) {
+            errors.push(ValidationError::InvalidOffSetMainStat {
+                slot: off_set.slot(),
+                main_stat: off_set.main_stat(),
+            });
+        }
+        if off_set.substats().len() != 4 {
+            errors.push(ValidationError::InvalidOffSetSubstatCount {
+                count: off_set.substats().len(),
+            });
+        }
+
+        let mut seen = Vec::new();
+        for substat in off_set.substats() {
+            if seen.contains(&substat.stat()) {
+                errors.push(ValidationError::DuplicateOffSetSubstat {
+                    stat: substat.stat(),
+                });
+            } else {
+                seen.push(substat.stat());
+            }
+            if substat.stat().main_stat() == off_set.main_stat() {
+                errors.push(ValidationError::OffSetSubstatMatchesMainStat {
+                    stat: substat.stat(),
+                    main_stat: off_set.main_stat(),
+                });
+            }
+            if !substat.value().is_nonnegative() {
+                errors.push(ValidationError::InvalidOffSetSubstatValue {
+                    stat: substat.stat(),
+                    value: substat.value(),
+                });
+            } else {
+                let maximum = substat.stat().theoretical_max_single_artifact_value();
+                if substat.value() > maximum {
+                    errors.push(ValidationError::OffSetSubstatValueExceedsMaximum {
+                        stat: substat.stat(),
+                        value: substat.value(),
+                        maximum,
+                    });
+                }
+            }
         }
     }
 

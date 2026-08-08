@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::config::{MainStat, Slot, TargetConfig};
+use crate::config::{MainStat, OffSetArtifact, Slot, TargetConfig};
 use crate::substats::{Rational, Substat, SubstatBaselines, SubstatRollVector};
 
 type RollCountVector = [u8; Substat::COUNT];
@@ -23,13 +23,18 @@ impl FeasibilityReport {
 
 pub fn check_reachability(config: &TargetConfig) -> FeasibilityReport {
     let baselines = config.substat_baselines();
+    let offset = config.off_set();
+    let farmed_slots: Vec<Slot> = Slot::ALL
+        .into_iter()
+        .filter(|slot| offset.is_none_or(|artifact| artifact.slot() != *slot))
+        .collect();
     let mut maximum_scores = [0u16; Substat::COUNT];
     // A four-line +20 artifact has one initial roll on each visible type and
     // five further rolls. It dominates every three-line outcome for lower-bound
     // reachability, so the exact search can use only this maximal line state.
-    let mut piece_options: Vec<Vec<RollCountVector>> = Vec::with_capacity(Slot::COUNT);
+    let mut piece_options: Vec<Vec<RollCountVector>> = Vec::with_capacity(farmed_slots.len());
 
-    for slot in Slot::ALL {
+    for slot in farmed_slots {
         let score_options =
             attainable_four_line_roll_vectors(config.main_stats().get(slot), baselines);
         for stat in Substat::ALL {
@@ -51,7 +56,12 @@ pub fn check_reachability(config: &TargetConfig) -> FeasibilityReport {
         );
     }
 
-    let maximums = std::array::from_fn(|index| Rational::new(maximum_scores[index] as i128, 85));
+    let maximums = std::array::from_fn(|index| {
+        let farmed = Rational::new(maximum_scores[index] as i128, 85);
+        offset.map_or(farmed, |artifact| {
+            farmed + artifact.normalized_rolls(Substat::ALL[index])
+        })
+    });
     if baselines.is_empty() {
         return FeasibilityReport {
             reachable: true,
@@ -67,19 +77,13 @@ pub fn check_reachability(config: &TargetConfig) -> FeasibilityReport {
                 maximums,
             };
         }
-        let Some(required_points) = baseline.ceil_mul_positive(85) else {
+        let offset_value = offset.map(|artifact| artifact.normalized_rolls(stat));
+        let Some(required_points) = required_score_points(baseline, offset_value) else {
             return FeasibilityReport {
                 reachable: false,
                 maximums,
             };
         };
-        if required_points > u16::MAX as i128 || required_points < 0 {
-            return FeasibilityReport {
-                reachable: false,
-                maximums,
-            };
-        }
-        let required_points = required_points as u16;
         required[stat.index()] =
             (required_points / 100 + u16::from(!required_points.is_multiple_of(100))) as u8;
     }
@@ -89,7 +93,7 @@ pub fn check_reachability(config: &TargetConfig) -> FeasibilityReport {
         .iter()
         .map(|stat| u32::from(required[stat.index()]))
         .sum();
-    if minimum_rolls > (Slot::COUNT as u32 * 9) {
+    if minimum_rolls > (piece_options.len() as u32 * 9) {
         return FeasibilityReport {
             reachable: false,
             maximums,
@@ -112,6 +116,21 @@ pub fn check_reachability(config: &TargetConfig) -> FeasibilityReport {
         reachable,
         maximums,
     }
+}
+
+fn required_score_points(baseline: Rational, offset: Option<Rational>) -> Option<u16> {
+    if !baseline.is_nonnegative() {
+        return None;
+    }
+    let residual = match offset {
+        Some(contribution) if baseline <= contribution => Rational::zero(),
+        Some(contribution) => baseline.checked_sub(contribution)?,
+        None => baseline,
+    };
+    if !residual.is_positive() {
+        return Some(0);
+    }
+    u16::try_from(residual.ceil_mul_positive(85)?).ok()
 }
 
 /// Returns legal +20 roll-score vectors for one artifact. Four-line outcomes dominate
@@ -355,7 +374,16 @@ pub fn combination_feasible(
     candidates: &[Vec<SubstatRollVector>],
     baselines: &SubstatBaselines,
 ) -> bool {
-    if candidates.len() != Slot::COUNT {
+    combination_feasible_with_off_set(candidates, baselines, None)
+}
+
+pub fn combination_feasible_with_off_set(
+    candidates: &[Vec<SubstatRollVector>],
+    baselines: &SubstatBaselines,
+    off_set: Option<&OffSetArtifact>,
+) -> bool {
+    let expected_slots = Slot::COUNT - usize::from(off_set.is_some());
+    if candidates.len() != expected_slots {
         return false;
     }
     if candidates.iter().any(Vec::is_empty) {
@@ -368,11 +396,11 @@ pub fn combination_feasible(
     let selected: Vec<Substat> = baselines.iter().map(|(stat, _)| stat).collect();
     let mut required = [0u16; Substat::COUNT];
     for (stat, baseline) in baselines.iter() {
-        let points = (baseline * 85).ceil();
-        if points > u16::MAX as i128 || points < 0 {
+        let offset_value = off_set.map(|artifact| artifact.normalized_rolls(stat));
+        let Some(points) = required_score_points(baseline, offset_value) else {
             return false;
-        }
-        required[stat.index()] = points as u16;
+        };
+        required[stat.index()] = points;
     }
 
     let mut states = vec![[0u16; Substat::COUNT]];
@@ -401,4 +429,12 @@ pub fn combination_feasible(
             .iter()
             .all(|stat| state[stat.index()] >= required[stat.index()])
     })
+}
+
+pub fn combination_feasible_with_offset(
+    candidates: &[Vec<SubstatRollVector>],
+    baselines: &SubstatBaselines,
+    offset: Option<&OffSetArtifact>,
+) -> bool {
+    combination_feasible_with_off_set(candidates, baselines, offset)
 }

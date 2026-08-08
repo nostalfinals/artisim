@@ -7,15 +7,15 @@ use rand::{RngExt, SeedableRng, rng, rngs::StdRng};
 
 use crate::catalog::{ArtifactDomain, ArtifactSetId, Catalog};
 use crate::config::{
-    MainStat, Slot, TargetConfig, TrialRequest, ValidationError, validate_target_config,
-    validate_trial_request,
+    MainStat, OffSetArtifact, Slot, TargetConfig, TrialRequest, ValidationError,
+    validate_target_config, validate_trial_request,
 };
 use crate::constants::{
     ARTIFACT_FOUR_LINE_WEIGHT, ARTIFACT_LINE_TOTAL_WEIGHT, ARTIFACT_THREE_LINE_WEIGHT,
     DOMAIN_SET_WEIGHTS, DOMAIN_SLOT_WEIGHTS, EXTRA_FIVE_STAR_TOTAL_WEIGHT, EXTRA_FIVE_STAR_WEIGHT,
     RESIN_PER_CLAIM, SUBSTAT_ROLL_TIER_TOTAL_WEIGHT, SUBSTAT_TYPE_WEIGHTS, main_stat_weights,
 };
-use crate::feasibility::combination_feasible;
+use crate::feasibility::combination_feasible_with_off_set;
 use crate::substats::{Rational, RollTier, Substat, SubstatBaselines, SubstatRollVector};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -688,7 +688,9 @@ where
         return simulate_main_only_trial(rng, domain, config, cancellation);
     }
 
-    let mut candidates: [Vec<EnhancedArtifact>; Slot::COUNT] = std::array::from_fn(|_| Vec::new());
+    let farmed_slots = farmed_slots(config);
+    let mut candidates: Vec<Vec<EnhancedArtifact>> =
+        (0..farmed_slots.len()).map(|_| Vec::new()).collect();
     let mut claims = 0u64;
 
     loop {
@@ -700,17 +702,26 @@ where
             if cancellation.is_cancelled() {
                 return None;
             }
-            if artifact.set_id == *config.target_set_id()
-                && artifact.main_stat == config.main_stats().get(artifact.slot)
+            if artifact.set_id != *config.target_set_id()
+                || artifact.main_stat != config.main_stats().get(artifact.slot)
             {
-                let slot_candidates = &mut candidates[artifact.slot.index()];
-                if slot_candidates.is_empty() || artifact.is_candidate(&config.substat_baselines())
-                {
-                    slot_candidates.push(enhance_artifact(rng, &artifact));
-                    if retained_candidates_meet_baselines(&candidates, &config.substat_baselines())
-                    {
-                        return Some(claims);
-                    }
+                continue;
+            }
+            let Some(slot_index) = farmed_slots.iter().position(|slot| *slot == artifact.slot)
+            else {
+                // The configured off-set occupies this slot permanently.
+                continue;
+            };
+            let slot_candidates = &mut candidates[slot_index];
+            if slot_candidates.is_empty() || artifact.is_candidate(&config.substat_baselines()) {
+                let enhanced = enhance_artifact(rng, &artifact);
+                slot_candidates.push(enhanced);
+                if retained_candidates_meet_baselines(
+                    &candidates,
+                    &config.substat_baselines(),
+                    config.off_set(),
+                ) {
+                    return Some(claims);
                 }
             }
         }
@@ -726,7 +737,11 @@ fn simulate_main_only_trial<R>(
 where
     R: RngExt + ?Sized,
 {
-    let mut filled = [false; Slot::COUNT];
+    let farmed_slots = farmed_slots(config);
+    if farmed_slots.is_empty() {
+        return Some(0);
+    }
+    let mut filled = vec![false; farmed_slots.len()];
     let mut claims = 0u64;
 
     loop {
@@ -737,8 +752,10 @@ where
         for artifact in sample_main_only_claim(rng, domain) {
             if artifact.set_id == *config.target_set_id()
                 && artifact.main_stat == config.main_stats().get(artifact.slot)
+                && let Some(slot_index) =
+                    farmed_slots.iter().position(|slot| *slot == artifact.slot)
             {
-                filled[artifact.slot.index()] = true;
+                filled[slot_index] = true;
             }
             if filled.iter().all(|filled| *filled) {
                 return Some(claims);
@@ -747,15 +764,27 @@ where
     }
 }
 
+fn farmed_slots(config: &TargetConfig) -> Vec<Slot> {
+    Slot::ALL
+        .into_iter()
+        .filter(|slot| {
+            config
+                .off_set()
+                .is_none_or(|off_set| off_set.slot() != *slot)
+        })
+        .collect()
+}
+
 fn retained_candidates_meet_baselines(
-    candidates: &[Vec<EnhancedArtifact>; Slot::COUNT],
+    candidates: &[Vec<EnhancedArtifact>],
     baselines: &SubstatBaselines,
+    off_set: Option<&OffSetArtifact>,
 ) -> bool {
     let vectors: Vec<Vec<SubstatRollVector>> = candidates
         .iter()
         .map(|slot| slot.iter().map(EnhancedArtifact::roll_vector).collect())
         .collect();
-    combination_feasible(&vectors, baselines)
+    combination_feasible_with_off_set(&vectors, baselines, off_set)
 }
 
 fn random_seed() -> u64 {

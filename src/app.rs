@@ -5,7 +5,9 @@ use std::time::Duration;
 use eframe::egui;
 
 use crate::catalog::{ArtifactSetId, Catalog, DomainId};
-use crate::config::{MainStat, Slot, SlotMainStats, TargetConfig, TrialRequest, ValidationError};
+use crate::config::{
+    MainStat, OffSetArtifact, Slot, SlotMainStats, TargetConfig, TrialRequest, ValidationError,
+};
 use crate::constants::{DEFAULT_TRIAL_COUNT, legal_main_stats};
 use crate::feasibility::check_reachability;
 use crate::simulation::{
@@ -47,6 +49,11 @@ pub struct AppState {
     main_stats: SlotMainStats,
     substat_selected: [bool; Substat::COUNT],
     substat_inputs: [String; Substat::COUNT],
+    off_set_enabled: bool,
+    off_set_slot: Slot,
+    off_set_main_stat: MainStat,
+    off_set_substats: [Substat; 4],
+    off_set_value_inputs: [String; 4],
     warnings: Vec<Substat>,
     trial_count_input: String,
     seed_input: String,
@@ -74,6 +81,16 @@ impl AppState {
             main_stats: SlotMainStats::default(),
             substat_selected: [false; Substat::COUNT],
             substat_inputs: std::array::from_fn(|_| "1.0".to_string()),
+            off_set_enabled: false,
+            off_set_slot: Slot::Flower,
+            off_set_main_stat: MainStat::FlatHp,
+            off_set_substats: [
+                Substat::FlatAtk,
+                Substat::FlatDef,
+                Substat::HpPercent,
+                Substat::AtkPercent,
+            ],
+            off_set_value_inputs: std::array::from_fn(|_| "0".to_string()),
             warnings: Vec::new(),
             trial_count_input: DEFAULT_TRIAL_COUNT.to_string(),
             seed_input: String::new(),
@@ -100,6 +117,60 @@ impl AppState {
 
     pub fn main_stats(&self) -> SlotMainStats {
         self.main_stats
+    }
+
+    pub fn off_set_enabled(&self) -> bool {
+        self.off_set_enabled
+    }
+
+    pub fn set_off_set_enabled(&mut self, enabled: bool) {
+        self.off_set_enabled = enabled;
+        self.clear_configuration_errors();
+    }
+
+    pub fn off_set_slot(&self) -> Slot {
+        self.off_set_slot
+    }
+
+    pub fn set_off_set_slot(&mut self, slot: Slot) {
+        self.off_set_slot = slot;
+        if !legal_main_stats(slot).contains(&self.off_set_main_stat) {
+            self.off_set_main_stat = legal_main_stats(slot)[0];
+        }
+        self.clear_configuration_errors();
+    }
+
+    pub fn off_set_main_stat(&self) -> MainStat {
+        self.off_set_main_stat
+    }
+
+    pub fn set_off_set_main_stat(&mut self, main_stat: MainStat) {
+        if legal_main_stats(self.off_set_slot).contains(&main_stat) {
+            self.off_set_main_stat = main_stat;
+            self.clear_configuration_errors();
+        }
+    }
+
+    pub fn off_set_substat(&self, index: usize) -> Substat {
+        self.off_set_substats[index]
+    }
+
+    pub fn set_off_set_substat(&mut self, index: usize, stat: Substat) {
+        self.off_set_substats[index] = stat;
+        self.clear_configuration_errors();
+    }
+
+    pub fn off_set_value_input(&self, index: usize) -> &str {
+        &self.off_set_value_inputs[index]
+    }
+
+    pub fn off_set_value_input_mut(&mut self, index: usize) -> &mut String {
+        &mut self.off_set_value_inputs[index]
+    }
+
+    pub fn set_off_set_value_input(&mut self, index: usize, value: impl Into<String>) {
+        self.off_set_value_inputs[index] = value.into();
+        self.clear_configuration_errors();
     }
 
     pub fn trial_count_input(&self) -> &str {
@@ -239,6 +310,35 @@ impl AppState {
         errors.is_empty().then_some(baselines).ok_or(errors)
     }
 
+    fn parse_off_set(&self) -> Result<Option<OffSetArtifact>, Vec<ValidationError>> {
+        if !self.off_set_enabled {
+            return Ok(None);
+        }
+
+        let mut parsed = Vec::with_capacity(4);
+        let mut errors = Vec::new();
+        for index in 0..4 {
+            let stat = self.off_set_substats[index];
+            match Rational::from_decimal_str(&self.off_set_value_inputs[index]) {
+                Ok(value) => parsed.push((stat, value)),
+                Err(_) => errors.push(ValidationError::InvalidOffSetSubstatInput {
+                    index,
+                    stat,
+                    input: self.off_set_value_inputs[index].clone(),
+                }),
+            }
+        }
+        if errors.is_empty() {
+            Ok(Some(OffSetArtifact::new(
+                self.off_set_slot,
+                self.off_set_main_stat,
+                parsed,
+            )))
+        } else {
+            Err(errors)
+        }
+    }
+
     pub fn start_simulation(&mut self) -> Result<(), StartError> {
         if self.is_running() {
             let error = StartError::AlreadyRunning;
@@ -276,11 +376,21 @@ impl AppState {
                 return Err(error);
             }
         };
-        let config = TargetConfig::with_substat_baselines(
+        let off_set = match self.parse_off_set() {
+            Ok(off_set) => off_set,
+            Err(errors) => {
+                self.validation_errors = errors.clone();
+                let error = StartError::Validation(errors);
+                self.start_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        let config = TargetConfig::with_off_set(
             self.domain_id.clone(),
             self.target_set_id.clone(),
             self.main_stats,
             substat_baselines,
+            off_set,
         );
         if let Err(errors) = crate::validate_target_config(&self.catalog, &config) {
             self.validation_errors = errors.clone();
@@ -474,6 +584,64 @@ fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
             });
         if selected_stat != state.main_stats().get(slot) {
             state.set_main_stat(slot, selected_stat);
+        }
+    }
+
+    ui.separator();
+    ui.label("已有散件（最多一件）");
+    let mut off_set_enabled = state.off_set_enabled();
+    if ui
+        .checkbox(&mut off_set_enabled, "启用散件并排除对应部位")
+        .changed()
+    {
+        state.set_off_set_enabled(off_set_enabled);
+    }
+    if state.off_set_enabled() {
+        ui.label(format!("已排除部位：{}", state.off_set_slot().name_zh()));
+
+        let mut off_set_slot = state.off_set_slot();
+        egui::ComboBox::from_label("散件部位")
+            .selected_text(off_set_slot.name_zh())
+            .show_ui(ui, |ui| {
+                for slot in Slot::ALL {
+                    ui.selectable_value(&mut off_set_slot, slot, slot.name_zh());
+                }
+            });
+        if off_set_slot != state.off_set_slot() {
+            state.set_off_set_slot(off_set_slot);
+        }
+
+        let mut off_set_main_stat = state.off_set_main_stat();
+        egui::ComboBox::from_label("散件主属性")
+            .selected_text(off_set_main_stat.name_zh())
+            .show_ui(ui, |ui| {
+                for stat in legal_main_stats(state.off_set_slot()) {
+                    ui.selectable_value(&mut off_set_main_stat, *stat, stat.name_zh());
+                }
+            });
+        if off_set_main_stat != state.off_set_main_stat() {
+            state.set_off_set_main_stat(off_set_main_stat);
+        }
+
+        for index in 0..4 {
+            let mut substat = state.off_set_substat(index);
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt(("off-set-substat", index))
+                    .selected_text(substat.name_zh())
+                    .show_ui(ui, |ui| {
+                        for stat in Substat::ALL {
+                            ui.selectable_value(&mut substat, stat, stat.name_zh());
+                        }
+                    });
+                ui.add(
+                    egui::TextEdit::singleline(state.off_set_value_input_mut(index))
+                        .desired_width(72.0),
+                );
+                ui.label("实际数值");
+            });
+            if substat != state.off_set_substat(index) {
+                state.set_off_set_substat(index, substat);
+            }
         }
     }
 

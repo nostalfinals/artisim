@@ -7,7 +7,7 @@
 ## Progress
 - [x] Slice 1 — Run a main-stat-only Resin simulation from the desktop app
 - [x] Slice 2 — Target and validate whole-build enhanced substat baselines
-- [ ] Slice 3 — Complete a target with one configured off-set artifact
+- [x] Slice 3 — Complete a target with one configured off-set artifact
 - [ ] Slice 4 — Recycle rejected five-stars through the Artifact Strongbox
 - [ ] Slice 5 — Refresh the catalog online with cache and bundled fallback
 - [ ] Slice 6 — Deliver the complete resilient desktop workflow
@@ -119,7 +119,7 @@ A user can select substats, enter fractional roll baselines, receive a determini
 - Deviations: None.
 
 ### Slice 3 — Complete a target with one configured off-set artifact
-**Status:** Pending
+**Status:** Complete
 
 **Outcome**
 A user can designate one slot as an existing off-set +20 five-star, enter its actual displayed substat values, and simulate only the remaining four target-set slots with the off-set contribution included in feasibility and completion.
@@ -145,6 +145,12 @@ A user can designate one slot as an existing off-set +20 five-star, enter its ac
 
 **Dependencies**
 - Slice 2.
+
+**Result**
+- Completed work: Added optional validated off-set artifacts with actual-value preservation and exact normalized conversion, four-slot acquisition and candidate-combination handling, off-set-aware reachability and runtime completion, disabled-editor isolation, and the Chinese egui editor. Added structural, boundary, every-slot, residual-feasibility, contribution, disabled-state, and overflow regression tests.
+- Validation: `cargo test --all-targets off_set` (9 tests), `cargo test --all-targets feasibility` (6 tests), `cargo test --all-targets` (32 tests), `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, and `git diff --check f5d94b6` passed. Native GUI behavior was not manually exercised because the environment is headless.
+- Independent review: Round 1 found F1 (malformed i128-min-denominator input could panic) and F2 (high-precision residual subtraction could falsely reject a reachable target). Fixed both with overflow-safe rational construction/reduced subtraction and regression tests. Round 2 independently verified F1 and F2 and found no repair-induced findings. Final dispositions: F1/F2 fixed.
+- Deviations: None from the approved Slice 3 behavior. Corrected the pre-existing theoretical single-artifact bound to six maximum-tier rolls (one initial roll plus five upgrades), rather than the overly broad nine-total-roll bound, so off-set value validation follows the approved artifact rules.
 
 ### Slice 4 — Recycle rejected five-stars through the Artifact Strongbox
 **Status:** Pending

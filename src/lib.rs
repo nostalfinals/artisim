@@ -11,8 +11,8 @@ pub use catalog::{
     ArtifactDomain, ArtifactSet, ArtifactSetId, Catalog, CatalogError, DomainId, bundled_catalog,
 };
 pub use config::{
-    MainStat, Slot, SlotMainStats, TargetConfig, TrialRequest, ValidationError,
-    validate_target_config,
+    MainStat, OffSetArtifact, OffSetSubstat, OffsetArtifact, OffsetSubstat, Slot, SlotMainStats,
+    TargetConfig, TrialRequest, ValidationError, validate_target_config,
 };
 pub use constants::{
     ARTIFACT_FOUR_LINE_WEIGHT, ARTIFACT_LINE_TOTAL_WEIGHT, ARTIFACT_THREE_LINE_WEIGHT,
@@ -21,6 +21,7 @@ pub use constants::{
 };
 pub use feasibility::{
     FeasibilityReport, attainable_roll_vectors, check_reachability, combination_feasible,
+    combination_feasible_with_off_set, combination_feasible_with_offset,
 };
 pub use simulation::{
     AggregationError, ArtifactDrop, ArtifactError, CancellationToken, CompletedStatistics,
