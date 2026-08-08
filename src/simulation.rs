@@ -13,7 +13,8 @@ use crate::config::{
 use crate::constants::{
     ARTIFACT_FOUR_LINE_WEIGHT, ARTIFACT_LINE_TOTAL_WEIGHT, ARTIFACT_THREE_LINE_WEIGHT,
     DOMAIN_SET_WEIGHTS, DOMAIN_SLOT_WEIGHTS, EXTRA_FIVE_STAR_TOTAL_WEIGHT, EXTRA_FIVE_STAR_WEIGHT,
-    RESIN_PER_CLAIM, SUBSTAT_ROLL_TIER_TOTAL_WEIGHT, SUBSTAT_TYPE_WEIGHTS, main_stat_weights,
+    RESIN_PER_CLAIM, STRONGBOX_ARTIFACT_FOUR_LINE_WEIGHT, STRONGBOX_ARTIFACT_THREE_LINE_WEIGHT,
+    SUBSTAT_ROLL_TIER_TOTAL_WEIGHT, SUBSTAT_TYPE_WEIGHTS, main_stat_weights,
 };
 use crate::feasibility::combination_feasible_with_off_set;
 use crate::substats::{Rational, RollTier, Substat, SubstatBaselines, SubstatRollVector};
@@ -163,6 +164,36 @@ pub enum ArtifactError {
     InvalidInitialLineCount,
     DuplicateSubstat,
     SubstatMatchesMainStat,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StrongboxMaterialPool {
+    material_count: u64,
+}
+
+impl StrongboxMaterialPool {
+    pub const fn new() -> Self {
+        Self { material_count: 0 }
+    }
+
+    pub const fn material_count(self) -> u64 {
+        self.material_count
+    }
+
+    pub fn add_materials(&mut self, count: u64) {
+        self.material_count = self
+            .material_count
+            .checked_add(count)
+            .expect("strongbox material count must fit in u64");
+    }
+
+    pub fn consume_exchange(&mut self) -> bool {
+        if self.material_count < 3 {
+            return false;
+        }
+        self.material_count -= 3;
+        true
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -339,6 +370,24 @@ where
 {
     let core = sample_domain_core(rng, domain);
     sample_artifact_from_core(rng, core, ARTIFACT_FOUR_LINE_WEIGHT)
+}
+
+pub fn sample_strongbox_artifact<R>(rng: &mut R, target_set_id: &ArtifactSetId) -> ArtifactDrop
+where
+    R: RngExt + ?Sized,
+{
+    debug_assert_eq!(
+        STRONGBOX_ARTIFACT_THREE_LINE_WEIGHT + STRONGBOX_ARTIFACT_FOUR_LINE_WEIGHT,
+        ARTIFACT_LINE_TOTAL_WEIGHT
+    );
+    let slot = Slot::ALL[sample_weighted_index(rng, &DOMAIN_SLOT_WEIGHTS)];
+    let main_stat = sample_weighted(rng, main_stat_weights(slot));
+    let core = ArtifactCore {
+        set_id: target_set_id.clone(),
+        slot,
+        main_stat,
+    };
+    sample_artifact_from_core(rng, core, STRONGBOX_ARTIFACT_FOUR_LINE_WEIGHT)
 }
 
 pub fn sample_domain_claim<R>(rng: &mut R, domain: &ArtifactDomain) -> Vec<ArtifactDrop>
@@ -684,6 +733,9 @@ fn simulate_one_trial<R>(
 where
     R: RngExt + ?Sized,
 {
+    if config.strongbox_enabled() {
+        return simulate_strongbox_trial(rng, domain, config, cancellation);
+    }
     if config.substat_baselines().is_empty() {
         return simulate_main_only_trial(rng, domain, config, cancellation);
     }
@@ -726,6 +778,93 @@ where
             }
         }
     }
+}
+
+fn simulate_strongbox_trial<R>(
+    rng: &mut R,
+    domain: &ArtifactDomain,
+    config: &TargetConfig,
+    cancellation: &CancellationToken,
+) -> Option<u64>
+where
+    R: RngExt + ?Sized,
+{
+    let farmed_slots = farmed_slots(config);
+    let mut candidates: Vec<Vec<EnhancedArtifact>> =
+        (0..farmed_slots.len()).map(|_| Vec::new()).collect();
+    let mut materials = StrongboxMaterialPool::new();
+    let mut claims = 0u64;
+
+    loop {
+        if cancellation.is_cancelled() {
+            return None;
+        }
+        claims += 1;
+        for artifact in sample_domain_claim(rng, domain) {
+            if cancellation.is_cancelled() {
+                return None;
+            }
+            if process_artifact(
+                rng,
+                artifact,
+                config,
+                &farmed_slots,
+                &mut candidates,
+                &mut materials,
+            ) {
+                return Some(claims);
+            }
+        }
+
+        while materials.consume_exchange() {
+            if cancellation.is_cancelled() {
+                return None;
+            }
+            let artifact = sample_strongbox_artifact(rng, config.target_set_id());
+            if process_artifact(
+                rng,
+                artifact,
+                config,
+                &farmed_slots,
+                &mut candidates,
+                &mut materials,
+            ) {
+                return Some(claims);
+            }
+        }
+    }
+}
+
+fn process_artifact<R>(
+    rng: &mut R,
+    artifact: ArtifactDrop,
+    config: &TargetConfig,
+    farmed_slots: &[Slot],
+    candidates: &mut [Vec<EnhancedArtifact>],
+    materials: &mut StrongboxMaterialPool,
+) -> bool
+where
+    R: RngExt + ?Sized,
+{
+    if artifact.set_id != *config.target_set_id()
+        || artifact.main_stat != config.main_stats().get(artifact.slot)
+    {
+        materials.add_materials(1);
+        return false;
+    }
+    let Some(slot_index) = farmed_slots.iter().position(|slot| *slot == artifact.slot) else {
+        materials.add_materials(1);
+        return false;
+    };
+
+    let slot_candidates = &mut candidates[slot_index];
+    if !slot_candidates.is_empty() && !artifact.is_candidate(&config.substat_baselines()) {
+        materials.add_materials(1);
+        return false;
+    }
+
+    slot_candidates.push(enhance_artifact(rng, &artifact));
+    retained_candidates_meet_baselines(candidates, &config.substat_baselines(), config.off_set())
 }
 
 fn simulate_main_only_trial<R>(

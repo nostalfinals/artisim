@@ -8,7 +8,7 @@
 - [x] Slice 1 — Run a main-stat-only Resin simulation from the desktop app
 - [x] Slice 2 — Target and validate whole-build enhanced substat baselines
 - [x] Slice 3 — Complete a target with one configured off-set artifact
-- [ ] Slice 4 — Recycle rejected five-stars through the Artifact Strongbox
+- [x] Slice 4 — Recycle rejected five-stars through the Artifact Strongbox
 - [ ] Slice 5 — Refresh the catalog online with cache and bundled fallback
 - [ ] Slice 6 — Deliver the complete resilient desktop workflow
 
@@ -153,7 +153,7 @@ A user can designate one slot as an existing off-set +20 five-star, enter its ac
 - Deviations: None from the approved Slice 3 behavior. Corrected the pre-existing theoretical single-artifact bound to six maximum-tier rolls (one initial roll plus five upgrades), rather than the overly broad nine-total-roll bound, so off-set value validation follows the approved artifact rules.
 
 ### Slice 4 — Recycle rejected five-stars through the Artifact Strongbox
-**Status:** Pending
+**Status:** Complete
 
 **Outcome**
 When enabled, every unenhanced five-star is accumulated and recursively exchanged three-for-one into the target set, with Strongbox-specific initial-line rates and leftovers carried between Resin claims.
@@ -174,9 +174,15 @@ When enabled, every unenhanced five-star is accumulated and recursively exchange
 - The loop strictly decreases material count by two for each rejected exchange, so no arbitrary recursion limit is required.
 
 **Validation**
-- `cargo test --all-targets strongbox` — proves routing, exchange accounting, recursion, line rates, and carry-over.
-- `cargo test --all-targets simulation` — verifies fixed-seed end-to-end Resin outcomes with Strongbox on and off.
-- `cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings` — checks shared processing paths and UI integration.
+- `cargo test --all-targets strongbox` — passed (7 focused Slice 4 tests).
+- `cargo test --all-targets simulation` — passed.
+- `cargo test --all-targets` — passed (39 tests).
+- `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, and `git diff --check` — passed.
+
+**Result**
+- Completed work: Added the Strongbox toggle to target and application state, 66%/34% Strongbox artifact generation, persistent per-trial material accounting, shared artifact routing/enhancement/completion processing, recursive exchanges with remainder carry-over, off-set-aware processing, and headless distribution, accounting, seeded, UI-state, and integration tests.
+- Independent review: Round 1 completed cleanly with no admissible findings. The reviewer confirmed routing, recursive recycling, completion, off-set interaction, Resin accounting, deterministic behavior, and scope; GUI rendering and controlled artifact-sequence injection were not exercised in the headless review.
+- Deviations: None.
 
 **Dependencies**
 - Slice 2.

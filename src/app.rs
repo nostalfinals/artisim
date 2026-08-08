@@ -50,6 +50,7 @@ pub struct AppState {
     substat_selected: [bool; Substat::COUNT],
     substat_inputs: [String; Substat::COUNT],
     off_set_enabled: bool,
+    strongbox_enabled: bool,
     off_set_slot: Slot,
     off_set_main_stat: MainStat,
     off_set_substats: [Substat; 4],
@@ -82,6 +83,7 @@ impl AppState {
             substat_selected: [false; Substat::COUNT],
             substat_inputs: std::array::from_fn(|_| "1.0".to_string()),
             off_set_enabled: false,
+            strongbox_enabled: false,
             off_set_slot: Slot::Flower,
             off_set_main_stat: MainStat::FlatHp,
             off_set_substats: [
@@ -121,6 +123,15 @@ impl AppState {
 
     pub fn off_set_enabled(&self) -> bool {
         self.off_set_enabled
+    }
+
+    pub fn strongbox_enabled(&self) -> bool {
+        self.strongbox_enabled
+    }
+
+    pub fn set_strongbox_enabled(&mut self, enabled: bool) {
+        self.strongbox_enabled = enabled;
+        self.clear_configuration_errors();
     }
 
     pub fn set_off_set_enabled(&mut self, enabled: bool) {
@@ -391,7 +402,8 @@ impl AppState {
             self.main_stats,
             substat_baselines,
             off_set,
-        );
+        )
+        .with_strongbox_enabled(self.strongbox_enabled);
         if let Err(errors) = crate::validate_target_config(&self.catalog, &config) {
             self.validation_errors = errors.clone();
             let error = StartError::Validation(errors);
@@ -646,6 +658,21 @@ fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     ui.separator();
+    let mut strongbox_enabled = state.strongbox_enabled();
+    if ui
+        .checkbox(
+            &mut strongbox_enabled,
+            "启用圣遗物 Strongbox（3 件换 1 件）",
+        )
+        .changed()
+    {
+        state.set_strongbox_enabled(strongbox_enabled);
+    }
+    if state.strongbox_enabled() {
+        ui.label("未强化的五星会持续兑换目标套装，兑换不消耗树脂");
+    }
+
+    ui.separator();
     ui.label("目标副属性（平均滚数）");
     for stat in Substat::ALL {
         let mut selected = state.is_substat_selected(stat);
@@ -708,6 +735,10 @@ fn draw_results(ui: &mut egui::Ui, state: &mut AppState) {
             progress.completed_trials(),
             progress.total_trials()
         ));
+    }
+
+    if state.strongbox_enabled() {
+        ui.label("Strongbox：已启用，材料余数跨秘境领取保留");
     }
 
     match state.status() {

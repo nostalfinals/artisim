@@ -233,6 +233,8 @@ pub struct TargetConfig {
     substat_baselines: SubstatBaselines,
     #[serde(default)]
     off_set: Option<OffSetArtifact>,
+    #[serde(default)]
+    strongbox_enabled: bool,
 }
 
 impl TargetConfig {
@@ -247,6 +249,7 @@ impl TargetConfig {
             main_stats,
             substat_baselines: SubstatBaselines::empty(),
             off_set: None,
+            strongbox_enabled: false,
         }
     }
 
@@ -262,6 +265,7 @@ impl TargetConfig {
             main_stats,
             substat_baselines,
             off_set: None,
+            strongbox_enabled: false,
         }
     }
 
@@ -278,6 +282,7 @@ impl TargetConfig {
             main_stats,
             substat_baselines,
             off_set,
+            strongbox_enabled: false,
         }
     }
 
@@ -324,6 +329,19 @@ impl TargetConfig {
 
     pub fn off_set_artifact(&self) -> Option<&OffSetArtifact> {
         self.off_set()
+    }
+
+    pub const fn strongbox_enabled(&self) -> bool {
+        self.strongbox_enabled
+    }
+
+    pub fn with_strongbox_enabled(mut self, enabled: bool) -> Self {
+        self.strongbox_enabled = enabled;
+        self
+    }
+
+    pub fn set_strongbox_enabled(&mut self, enabled: bool) {
+        self.strongbox_enabled = enabled;
     }
 
     pub fn set_off_set(&mut self, off_set: Option<OffSetArtifact>) {
