@@ -1,1 +1,2 @@
+# Rust compiler and Cargo build artifacts; keep source and generated results trackable.
 /target/
