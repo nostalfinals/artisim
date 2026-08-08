@@ -1,14 +1,23 @@
 mod app;
 mod catalog;
+mod catalog_refresh;
 mod config;
 mod constants;
 mod feasibility;
 mod simulation;
 mod substats;
 
-pub use app::{AppState, ResinApp, RunStatus, StartError};
+pub use app::{
+    AppState, CatalogRefreshStartError, CatalogRefreshState, ResinApp, RunStatus, StartError,
+};
 pub use catalog::{
     ArtifactDomain, ArtifactSet, ArtifactSetId, Catalog, CatalogError, DomainId, bundled_catalog,
+};
+pub use catalog_refresh::{
+    AppDataDirError, CachedCatalog, CatalogCache, CatalogCacheError, CatalogMetadata,
+    CatalogOrigin, CatalogRefreshConfig, CatalogRefreshError, CatalogRefresher, CatalogResource,
+    DEFAULT_CATALOG_API_BASE_URL, LoadedCatalog, application_data_dir, load_catalog_or_bundled,
+    load_default_catalog, normalize_remote_catalog, parse_remote_catalog,
 };
 pub use config::{
     MainStat, OffSetArtifact, OffSetSubstat, OffsetArtifact, OffsetSubstat, Slot, SlotMainStats,

@@ -1,0 +1,5 @@
+[
+  {"id": 101, "rarityList": [4, 5], "name": "测试套装甲"},
+  {"id": 102, "rarityList": [4, 5], "name": "测试套装乙"},
+  {"id": 103, "rarityList": [4], "name": "四星套装"}
+]

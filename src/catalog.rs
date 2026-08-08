@@ -146,7 +146,7 @@ impl Catalog {
         self.domains.iter().find(|domain| domain.id() == id)
     }
 
-    fn validate(&self) -> Result<(), CatalogError> {
+    pub(crate) fn validate(&self) -> Result<(), CatalogError> {
         if self.version != CATALOG_VERSION {
             return Err(CatalogError::UnsupportedVersion);
         }

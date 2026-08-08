@@ -5,6 +5,10 @@ use std::time::Duration;
 use eframe::egui;
 
 use crate::catalog::{ArtifactSetId, Catalog, DomainId};
+use crate::catalog_refresh::{
+    CatalogCache, CatalogMetadata, CatalogOrigin, CatalogRefreshConfig, CatalogRefreshError,
+    CatalogRefresher,
+};
 use crate::config::{
     MainStat, OffSetArtifact, Slot, SlotMainStats, TargetConfig, TrialRequest, ValidationError,
 };
@@ -31,6 +35,13 @@ pub enum StartError {
     Validation(Vec<ValidationError>),
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CatalogRefreshStartError {
+    AlreadyRunning,
+    InvalidConfiguration(String),
+    ApplicationDataDirectory(String),
+}
+
 struct RunningSimulation {
     cancellation: CancellationToken,
     receiver: mpsc::Receiver<WorkerMessage>,
@@ -42,8 +53,25 @@ enum WorkerMessage {
     Finished(Result<SimulationResult, Vec<ValidationError>>),
 }
 
+struct RunningCatalogRefresh {
+    receiver: mpsc::Receiver<Result<(Catalog, u64), CatalogRefreshError>>,
+    _worker: JoinHandle<()>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CatalogRefreshState {
+    Idle,
+    Running,
+    Succeeded,
+    Failed,
+}
+
 pub struct AppState {
     catalog: Arc<Catalog>,
+    catalog_metadata: CatalogMetadata,
+    catalog_refresh_state: CatalogRefreshState,
+    catalog_refresh_error: Option<String>,
+    catalog_refresh: Option<RunningCatalogRefresh>,
     domain_id: DomainId,
     target_set_id: ArtifactSetId,
     main_stats: SlotMainStats,
@@ -68,6 +96,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(catalog: Catalog) -> Self {
+        Self::new_with_catalog_metadata(catalog, CatalogMetadata::bundled())
+    }
+
+    pub fn new_with_catalog_metadata(catalog: Catalog, metadata: CatalogMetadata) -> Self {
         let (domain_id, target_set_id) = {
             let domain = catalog
                 .domains()
@@ -77,6 +109,10 @@ impl AppState {
         };
         Self {
             catalog: Arc::new(catalog),
+            catalog_metadata: metadata,
+            catalog_refresh_state: CatalogRefreshState::Idle,
+            catalog_refresh_error: None,
+            catalog_refresh: None,
             domain_id,
             target_set_id,
             main_stats: SlotMainStats::default(),
@@ -107,6 +143,30 @@ impl AppState {
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    pub const fn catalog_metadata(&self) -> CatalogMetadata {
+        self.catalog_metadata
+    }
+
+    pub const fn catalog_origin(&self) -> CatalogOrigin {
+        self.catalog_metadata.origin()
+    }
+
+    pub const fn catalog_updated_at(&self) -> Option<u64> {
+        self.catalog_metadata.updated_at()
+    }
+
+    pub const fn catalog_refresh_state(&self) -> CatalogRefreshState {
+        self.catalog_refresh_state
+    }
+
+    pub fn catalog_refresh_error(&self) -> Option<&str> {
+        self.catalog_refresh_error.as_deref()
+    }
+
+    pub fn is_catalog_refreshing(&self) -> bool {
+        self.catalog_refresh.is_some()
     }
 
     pub fn selected_domain_id(&self) -> &DomainId {
@@ -350,6 +410,94 @@ impl AppState {
         }
     }
 
+    pub fn start_catalog_refresh(&mut self) -> Result<(), CatalogRefreshStartError> {
+        let cache = CatalogCache::for_current_user().map_err(|error| {
+            CatalogRefreshStartError::ApplicationDataDirectory(error.to_string())
+        })?;
+        self.start_catalog_refresh_with(CatalogRefreshConfig::default(), cache)
+    }
+
+    pub fn start_catalog_refresh_with(
+        &mut self,
+        config: CatalogRefreshConfig,
+        cache: CatalogCache,
+    ) -> Result<(), CatalogRefreshStartError> {
+        if self.is_catalog_refreshing() {
+            return Err(CatalogRefreshStartError::AlreadyRunning);
+        }
+        let refresher = CatalogRefresher::new(config)
+            .map_err(|error| CatalogRefreshStartError::InvalidConfiguration(error.to_string()))?;
+        let (sender, receiver) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let result = refresher.refresh().and_then(|catalog| {
+                let updated_at = cache.save(&catalog).map_err(CatalogRefreshError::from)?;
+                Ok((catalog, updated_at))
+            });
+            let _ = sender.send(result);
+        });
+        self.catalog_refresh_state = CatalogRefreshState::Running;
+        self.catalog_refresh_error = None;
+        self.catalog_refresh = Some(RunningCatalogRefresh {
+            receiver,
+            _worker: worker,
+        });
+        Ok(())
+    }
+
+    fn poll_catalog_refresh(&mut self) {
+        let mut finished = None;
+        if let Some(refresh) = &self.catalog_refresh {
+            while let Ok(result) = refresh.receiver.try_recv() {
+                finished = Some(result);
+            }
+        }
+
+        if let Some(result) = finished {
+            self.catalog_refresh.take();
+            match result {
+                Ok((catalog, updated_at)) => {
+                    self.replace_catalog(catalog);
+                    self.catalog_metadata = CatalogMetadata::online(updated_at);
+                    self.catalog_refresh_state = CatalogRefreshState::Succeeded;
+                    self.catalog_refresh_error = None;
+                }
+                Err(error) => {
+                    self.catalog_refresh_state = CatalogRefreshState::Failed;
+                    self.catalog_refresh_error = Some(error.to_string());
+                }
+            }
+        }
+    }
+
+    fn replace_catalog(&mut self, catalog: Catalog) {
+        let next_domain_id = self
+            .catalog
+            .domain(&self.domain_id)
+            .filter(|_| catalog.domain(&self.domain_id).is_some())
+            .map(|_| self.domain_id.clone())
+            .or_else(|| catalog.domains().first().map(|domain| domain.id().clone()))
+            .expect("a replacement catalog must contain a domain");
+        let next_set_id = catalog
+            .domain(&next_domain_id)
+            .and_then(|domain| {
+                domain
+                    .sets()
+                    .iter()
+                    .find(|set| set.id() == &self.target_set_id)
+                    .map(|set| set.id().clone())
+            })
+            .or_else(|| {
+                catalog
+                    .domain(&next_domain_id)
+                    .map(|domain| domain.sets()[0].id().clone())
+            })
+            .expect("a replacement catalog domain must contain two sets");
+        self.catalog = Arc::new(catalog);
+        self.domain_id = next_domain_id;
+        self.target_set_id = next_set_id;
+        self.clear_configuration_errors();
+    }
+
     pub fn start_simulation(&mut self) -> Result<(), StartError> {
         if self.is_running() {
             let error = StartError::AlreadyRunning;
@@ -443,6 +591,7 @@ impl AppState {
     }
 
     pub fn poll(&mut self) {
+        self.poll_catalog_refresh();
         let mut finished = None;
         if let Some(running) = &self.running {
             while let Ok(message) = running.receiver.try_recv() {
@@ -516,6 +665,16 @@ impl ResinApp {
         }
     }
 
+    pub fn new_with_catalog_metadata(catalog: Catalog, metadata: CatalogMetadata) -> Self {
+        Self {
+            state: AppState::new_with_catalog_metadata(catalog, metadata),
+        }
+    }
+
+    pub fn start_catalog_refresh(&mut self) -> Result<(), CatalogRefreshStartError> {
+        self.state.start_catalog_refresh()
+    }
+
     pub fn state(&self) -> &AppState {
         &self.state
     }
@@ -535,14 +694,48 @@ impl eframe::App for ResinApp {
             });
         });
 
-        if self.state.is_running() {
+        if self.state.is_running() || self.state.is_catalog_refreshing() {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
     }
 }
 
+fn catalog_origin_text(metadata: CatalogMetadata) -> String {
+    match metadata.origin() {
+        CatalogOrigin::Bundled => "目录：内置快照".to_string(),
+        CatalogOrigin::Cached => format!(
+            "目录：本地缓存（更新时间 {}）",
+            metadata.updated_at().unwrap_or_default()
+        ),
+        CatalogOrigin::Online => format!(
+            "目录：在线更新（更新时间 {}）",
+            metadata.updated_at().unwrap_or_default()
+        ),
+    }
+}
+
 fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
     ui.heading("目标配置");
+    ui.horizontal(|ui| {
+        ui.label(catalog_origin_text(state.catalog_metadata()));
+        if ui
+            .add_enabled(
+                !state.is_catalog_refreshing(),
+                egui::Button::new("刷新在线目录"),
+            )
+            .clicked()
+        {
+            let _ = state.start_catalog_refresh();
+        }
+    });
+    match state.catalog_refresh_state() {
+        CatalogRefreshState::Running => ui.label("目录刷新中"),
+        CatalogRefreshState::Succeeded => ui.label("目录刷新成功"),
+        CatalogRefreshState::Failed => {
+            ui.colored_label(egui::Color32::YELLOW, "目录刷新失败，继续使用当前目录")
+        }
+        CatalogRefreshState::Idle => ui.label(""),
+    };
     let domains = state.catalog().domains().to_vec();
     let mut selected_domain = state.selected_domain_id().clone();
     egui::ComboBox::from_label("秘境")

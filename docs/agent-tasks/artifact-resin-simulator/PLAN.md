@@ -9,7 +9,7 @@
 - [x] Slice 2 — Target and validate whole-build enhanced substat baselines
 - [x] Slice 3 — Complete a target with one configured off-set artifact
 - [x] Slice 4 — Recycle rejected five-stars through the Artifact Strongbox
-- [ ] Slice 5 — Refresh the catalog online with cache and bundled fallback
+- [x] Slice 5 — Refresh the catalog online with cache and bundled fallback
 - [ ] Slice 6 — Deliver the complete resilient desktop workflow
 
 ## Current codebase state
@@ -188,7 +188,7 @@ When enabled, every unenhanced five-star is accumulated and recursively exchange
 - Slice 2.
 
 ### Slice 5 — Refresh the catalog online with cache and bundled fallback
-**Status:** Pending
+**Status:** Complete
 
 **Outcome**
 The application refreshes Simplified Chinese highest-level artifact domains and their two sets from `genshin-db-api`, atomically caches valid data, and starts with usable data after timeouts, invalid responses, corrupt cache, or first-launch offline use.
@@ -214,6 +214,13 @@ The application refreshes Simplified Chinese highest-level artifact domains and 
 - `cargo test --all-targets cache` — verifies atomic persistence and all fallback paths using temporary directories.
 - `cargo test --all-targets refresh` — verifies nonblocking success, timeout, invalid-response, and last-known-good behavior against a mock server.
 - `cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings` — checks networking, persistence, and GUI message handling.
+
+**Result**
+- Completed work: Added isolated genshin-db-api DTO parsing and a finite-timeout blocking HTTP client, highest-stage artifact-domain normalization with strict two-five-star-set relationship checks, versioned atomic cache envelopes, conventional per-user cache paths, bundled/cache startup fallback, and asynchronous app refresh status/metadata integration. Added checked-in fixtures and headless mock-server tests for schema validation, incomplete/duplicate stages, timeout/status failures, cache corruption/version fallback, atomic replacement, last-known-good preservation, and background refresh.
+- Validation: `cargo fmt --all -- --check`, `cargo test --all-targets catalog`, `cargo test --all-targets cache`, `cargo test --all-targets refresh`, `cargo test --all-targets`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo build`, and `git diff --check` passed. The live API was manually sanity-checked without making automated tests depend on it. GUI rendering and Windows/macOS filesystem behavior were not manually exercised in the headless Linux environment.
+- Independent review: Round 1 found F1 (flat stage identity fallback), F2 (malformed stages discarded before duplicate/highest validation), and F3 (relative XDG cache paths); fixed all three within Slice 5. Round 2 independently verified F1/F2/F3 and found no repair-induced findings; the review closed cleanly.
+- Finding dispositions: F1 fixed by requiring explicit flat entrance identity; F2 fixed by propagating malformed-stage state to entrance normalization; F3 fixed by requiring non-empty absolute environment paths before fallback. No unresolved findings.
+- Deviations: None.
 
 **Dependencies**
 - Slice 1.
