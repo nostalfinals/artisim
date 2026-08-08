@@ -1,0 +1,185 @@
+{
+  "version": 1,
+  "domains": [
+    {
+      "id": "valley-of-remembrance",
+      "name_zh": "铭记之谷",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "viridescent-venerer", "name_zh": "翠绿之影" },
+        { "id": "maiden-beloved", "name_zh": "被怜爱的少女" }
+      ]
+    },
+    {
+      "id": "peak-of-vindagnyr",
+      "name_zh": "芬德尼尔之顶",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "blizzard-strayer", "name_zh": "冰风迷途的勇士" },
+        { "id": "heart-of-depth", "name_zh": "沉沦之心" }
+      ]
+    },
+    {
+      "id": "clear-pool-and-mountain-cavern",
+      "name_zh": "华池岩岫",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "noblesse-oblige", "name_zh": "昔日宗室之仪" },
+        { "id": "bloodstained-chivalry", "name_zh": "染血的骑士道" }
+      ]
+    },
+    {
+      "id": "midsummer-courtyard",
+      "name_zh": "仲夏庭园",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "thundering-fury", "name_zh": "如雷的盛怒" },
+        { "id": "thundersoother", "name_zh": "平息鸣雷的尊者" }
+      ]
+    },
+    {
+      "id": "hidden-palace-of-zhou-formula",
+      "name_zh": "无妄引咎密宫",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "crimson-witch-of-flames", "name_zh": "炽烈的炎之魔女" },
+        { "id": "lavawalker", "name_zh": "渡过烈火的贤人" }
+      ]
+    },
+    {
+      "id": "domain-of-guyun",
+      "name_zh": "孤云凌霄之处",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "archaic-petra", "name_zh": "悠古的磐岩" },
+        { "id": "retracing-bolide", "name_zh": "逆飞的流星" }
+      ]
+    },
+    {
+      "id": "ridge-watch",
+      "name_zh": "山脊守望",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "tenacity-of-the-millelith", "name_zh": "千岩牢固" },
+        { "id": "pale-flame", "name_zh": "苍白之火" }
+      ]
+    },
+    {
+      "id": "the-lost-valley",
+      "name_zh": "岩中幽谷",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "vermillion-hereafter", "name_zh": "辰砂往生录" },
+        { "id": "echoes-of-an-offering", "name_zh": "来歆余响" }
+      ]
+    },
+    {
+      "id": "momiji-dyed-court",
+      "name_zh": "椛染之庭",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "emblem-of-severed-fate", "name_zh": "绝缘之旗印" },
+        { "id": "shimenawas-reminiscence", "name_zh": "追忆之注连" }
+      ]
+    },
+    {
+      "id": "slumbering-court",
+      "name_zh": "沉眠之庭",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "husk-of-opulent-dreams", "name_zh": "华馆梦醒形骸记" },
+        { "id": "ocean-hued-clam", "name_zh": "海染砗磲" }
+      ]
+    },
+    {
+      "id": "spire-of-solitary-enlightenment",
+      "name_zh": "缘觉塔",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "deepwood-memories", "name_zh": "深林的记忆" },
+        { "id": "gilded-dreams", "name_zh": "饰金之梦" }
+      ]
+    },
+    {
+      "id": "city-of-gold",
+      "name_zh": "赤金的城墟",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "desert-pavilion-chronicle", "name_zh": "沙上楼阁史话" },
+        { "id": "flower-of-paradise-lost", "name_zh": "乐园遗落之花" }
+      ]
+    },
+    {
+      "id": "molten-iron-fortress",
+      "name_zh": "熔铁的孤塞",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "nymphs-dream", "name_zh": "水仙之梦" },
+        { "id": "vourukashas-glow", "name_zh": "花海甘露之光" }
+      ]
+    },
+    {
+      "id": "denouement-of-sin",
+      "name_zh": "罪祸的终末",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "marechaussee-hunter", "name_zh": "逐影猎人" },
+        { "id": "golden-troupe", "name_zh": "黄金剧团" }
+      ]
+    },
+    {
+      "id": "waterfall-wen",
+      "name_zh": "临瀑之城",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "nighttime-whispers-in-the-echoing-woods", "name_zh": "回声之林夜话" },
+        { "id": "song-of-days-past", "name_zh": "昔时之歌" }
+      ]
+    },
+    {
+      "id": "faded-theater",
+      "name_zh": "褪色的剧场",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "fragment-of-harmonic-whimsy", "name_zh": "谐律异想断章" },
+        { "id": "unfinished-reverie", "name_zh": "未竟的遐思" }
+      ]
+    },
+    {
+      "id": "sanctum-of-rainbow-spirits",
+      "name_zh": "虹灵的净土",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "scroll-of-the-hero-of-cinder-city", "name_zh": "烬城勇者绘卷" },
+        { "id": "obsidian-codex", "name_zh": "黑曜秘典" }
+      ]
+    },
+    {
+      "id": "derelict-masonry-dock",
+      "name_zh": "荒废砌造坞",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "long-nights-oath", "name_zh": "长夜之誓" },
+        { "id": "finale-of-the-deep-galleries", "name_zh": "深廊终曲" }
+      ]
+    },
+    {
+      "id": "moonchilds-treasures",
+      "name_zh": "月童的库藏",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "morningstar-and-moons-aubade", "name_zh": "晨星与月的晓歌" },
+        { "id": "wind-of-the-day", "name_zh": "风起之日" }
+      ]
+    },
+    {
+      "id": "frostladen-machinery",
+      "name_zh": "霜凝的机枢",
+      "recommended_level": 90,
+      "sets": [
+        { "id": "night-of-the-skys-unveiling", "name_zh": "穹境示现之夜" },
+        { "id": "silken-moons-serenade", "name_zh": "纺月的夜歌" }
+      ]
+    }
+  ]
+}

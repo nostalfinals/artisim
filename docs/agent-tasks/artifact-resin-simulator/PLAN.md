@@ -5,7 +5,7 @@
 - UI reference: `reference-ui.png`
 
 ## Progress
-- [ ] Slice 1 — Run a main-stat-only Resin simulation from the desktop app
+- [x] Slice 1 — Run a main-stat-only Resin simulation from the desktop app
 - [ ] Slice 2 — Target and validate whole-build enhanced substat baselines
 - [ ] Slice 3 — Complete a target with one configured off-set artifact
 - [ ] Slice 4 — Recycle rejected five-stars through the Artifact Strongbox
@@ -41,7 +41,7 @@ flowchart TD
 ## Slices
 
 ### Slice 1 — Run a main-stat-only Resin simulation from the desktop app
-**Status:** Pending
+**Status:** Complete
 
 **Outcome**
 A user can launch the native application, select a domain, one of its two sets, and legal main stats for all five slots from a bundled catalog, then run a seeded main-stat-only Monte Carlo simulation and see Resin statistics without freezing the interface.
@@ -72,6 +72,12 @@ A user can launch the native application, select a domain, one of its two sets, 
 
 **Dependencies**
 - None.
+
+**Result**
+- Completed work: Added the Rust library/core, native `eframe` app, validated Simplified Chinese bundled catalog, main-stat legality checks, deterministic per-trial simulation, Resin aggregation, progress/cancellation state, dark two-column UI, and Slice 1 integration/distribution tests.
+- Validation: `cargo fmt --all -- --check`, `cargo test --all-targets`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo build`, and `git diff --check` passed.
+- Independent review: Round 1 found F1 (the bundled catalog omitted two current permanent domains); added `月童的库藏` and `霜凝的机枢` with their two sets. Round 2 verified F1 fixed and found no repair-induced findings. Native GUI behavior was not manually exercised because the environment is headless.
+- Deviations: None.
 
 ### Slice 2 — Target and validate whole-build enhanced substat baselines
 **Status:** Pending

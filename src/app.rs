@@ -1,0 +1,451 @@
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use eframe::egui;
+
+use crate::catalog::{ArtifactSetId, Catalog, DomainId};
+use crate::config::{MainStat, Slot, SlotMainStats, TargetConfig, TrialRequest, ValidationError};
+use crate::constants::{DEFAULT_TRIAL_COUNT, legal_main_stats};
+use crate::simulation::{
+    CancellationToken, CompletedStatistics, SimulationProgress, SimulationResult, run_simulation,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RunStatus {
+    Ready,
+    Running,
+    Completed,
+    Canceled,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StartError {
+    AlreadyRunning,
+    InvalidTrialCount,
+    InvalidSeed,
+    Validation(Vec<ValidationError>),
+}
+
+struct RunningSimulation {
+    cancellation: CancellationToken,
+    receiver: mpsc::Receiver<WorkerMessage>,
+    _worker: JoinHandle<()>,
+}
+
+enum WorkerMessage {
+    Progress(SimulationProgress),
+    Finished(Result<SimulationResult, Vec<ValidationError>>),
+}
+
+pub struct AppState {
+    catalog: Arc<Catalog>,
+    domain_id: DomainId,
+    target_set_id: ArtifactSetId,
+    main_stats: SlotMainStats,
+    trial_count_input: String,
+    seed_input: String,
+    status: RunStatus,
+    progress: Option<SimulationProgress>,
+    last_result: Option<CompletedStatistics>,
+    validation_errors: Vec<ValidationError>,
+    start_error: Option<StartError>,
+    running: Option<RunningSimulation>,
+}
+
+impl AppState {
+    pub fn new(catalog: Catalog) -> Self {
+        let (domain_id, target_set_id) = {
+            let domain = catalog
+                .domains()
+                .first()
+                .expect("an application catalog must contain a domain");
+            (domain.id().clone(), domain.sets()[0].id().clone())
+        };
+        Self {
+            catalog: Arc::new(catalog),
+            domain_id,
+            target_set_id,
+            main_stats: SlotMainStats::default(),
+            trial_count_input: DEFAULT_TRIAL_COUNT.to_string(),
+            seed_input: String::new(),
+            status: RunStatus::Ready,
+            progress: None,
+            last_result: None,
+            validation_errors: Vec::new(),
+            start_error: None,
+            running: None,
+        }
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn selected_domain_id(&self) -> &DomainId {
+        &self.domain_id
+    }
+
+    pub fn selected_set_id(&self) -> &ArtifactSetId {
+        &self.target_set_id
+    }
+
+    pub fn main_stats(&self) -> SlotMainStats {
+        self.main_stats
+    }
+
+    pub fn trial_count_input(&self) -> &str {
+        &self.trial_count_input
+    }
+
+    pub fn trial_count_input_mut(&mut self) -> &mut String {
+        &mut self.trial_count_input
+    }
+
+    pub fn seed_input(&self) -> &str {
+        &self.seed_input
+    }
+
+    pub fn seed_input_mut(&mut self) -> &mut String {
+        &mut self.seed_input
+    }
+
+    pub fn set_trial_count_input(&mut self, value: impl Into<String>) {
+        self.trial_count_input = value.into();
+    }
+
+    pub fn set_seed_input(&mut self, value: impl Into<String>) {
+        self.seed_input = value.into();
+    }
+
+    pub fn set_domain(&mut self, domain_id: DomainId) {
+        if let Some(domain) = self.catalog.domain(&domain_id) {
+            self.domain_id = domain_id;
+            self.target_set_id = domain.sets()[0].id().clone();
+            self.validation_errors.clear();
+            self.start_error = None;
+        }
+    }
+
+    pub fn set_target_set(&mut self, target_set_id: ArtifactSetId) {
+        if self
+            .catalog
+            .domain(&self.domain_id)
+            .is_some_and(|domain| domain.sets().iter().any(|set| set.id() == &target_set_id))
+        {
+            self.target_set_id = target_set_id;
+            self.validation_errors.clear();
+            self.start_error = None;
+        }
+    }
+
+    pub fn set_main_stat(&mut self, slot: Slot, main_stat: MainStat) {
+        if legal_main_stats(slot).contains(&main_stat) {
+            self.main_stats[slot] = main_stat;
+            self.validation_errors.clear();
+            self.start_error = None;
+        }
+    }
+
+    pub fn validation_errors(&self) -> &[ValidationError] {
+        &self.validation_errors
+    }
+
+    pub fn start_error(&self) -> Option<&StartError> {
+        self.start_error.as_ref()
+    }
+
+    pub fn status(&self) -> RunStatus {
+        self.status
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    pub fn progress(&self) -> Option<SimulationProgress> {
+        self.progress
+    }
+
+    pub fn last_result(&self) -> Option<&CompletedStatistics> {
+        self.last_result.as_ref()
+    }
+
+    pub fn start_simulation(&mut self) -> Result<(), StartError> {
+        if self.is_running() {
+            let error = StartError::AlreadyRunning;
+            self.start_error = Some(error.clone());
+            return Err(error);
+        }
+
+        let trial_count = match self.trial_count_input.trim().parse::<usize>() {
+            Ok(count) if count > 0 => count,
+            _ => {
+                let error = StartError::InvalidTrialCount;
+                self.start_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        let seed = if self.seed_input.trim().is_empty() {
+            None
+        } else {
+            match self.seed_input.trim().parse::<u64>() {
+                Ok(seed) => Some(seed),
+                Err(_) => {
+                    let error = StartError::InvalidSeed;
+                    self.start_error = Some(error.clone());
+                    return Err(error);
+                }
+            }
+        };
+
+        let config = TargetConfig::new(
+            self.domain_id.clone(),
+            self.target_set_id.clone(),
+            self.main_stats,
+        );
+        if let Err(errors) = crate::validate_target_config(&self.catalog, &config) {
+            self.validation_errors = errors.clone();
+            let error = StartError::Validation(errors);
+            self.start_error = Some(error.clone());
+            return Err(error);
+        }
+
+        let request = TrialRequest::new(config, trial_count, seed);
+        let cancellation = CancellationToken::new();
+        let worker_cancellation = cancellation.clone();
+        let catalog = Arc::clone(&self.catalog);
+        let (sender, receiver) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let result = run_simulation(request, &catalog, &worker_cancellation, |progress| {
+                let _ = sender.send(WorkerMessage::Progress(progress));
+            });
+            let _ = sender.send(WorkerMessage::Finished(result));
+        });
+
+        self.validation_errors.clear();
+        self.start_error = None;
+        self.status = RunStatus::Running;
+        self.progress = Some(SimulationProgress::new(0, trial_count));
+        self.running = Some(RunningSimulation {
+            cancellation,
+            receiver,
+            _worker: worker,
+        });
+        Ok(())
+    }
+
+    pub fn cancel_simulation(&mut self) {
+        if let Some(running) = &self.running {
+            running.cancellation.cancel();
+        }
+    }
+
+    pub fn poll(&mut self) {
+        let mut finished = None;
+        if let Some(running) = &self.running {
+            while let Ok(message) = running.receiver.try_recv() {
+                match message {
+                    WorkerMessage::Progress(progress) => self.progress = Some(progress),
+                    WorkerMessage::Finished(result) => finished = Some(result),
+                }
+            }
+        }
+
+        if let Some(result) = finished {
+            self.running.take();
+            match result {
+                Ok(SimulationResult::Completed(statistics)) => {
+                    self.progress = Some(SimulationProgress::new(
+                        statistics.completed_trials(),
+                        statistics.completed_trials(),
+                    ));
+                    self.last_result = Some(statistics);
+                    self.status = RunStatus::Completed;
+                }
+                Ok(SimulationResult::Canceled { completed_trials }) => {
+                    if let Some(progress) = self.progress {
+                        self.progress = Some(SimulationProgress::new(
+                            completed_trials,
+                            progress.total_trials(),
+                        ));
+                    }
+                    self.status = RunStatus::Canceled;
+                }
+                Err(errors) => {
+                    self.validation_errors = errors.clone();
+                    self.start_error = Some(StartError::Validation(errors));
+                    self.status = RunStatus::Ready;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for AppState {
+    fn drop(&mut self) {
+        if let Some(running) = &self.running {
+            running.cancellation.cancel();
+        }
+    }
+}
+
+pub struct ResinApp {
+    state: AppState,
+}
+
+impl ResinApp {
+    pub fn new(catalog: Catalog) -> Self {
+        Self {
+            state: AppState::new(catalog),
+        }
+    }
+
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+}
+
+impl eframe::App for ResinApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.state.poll();
+        ui.ctx().set_visuals(egui::Visuals::dark());
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading("圣遗物树脂模拟器");
+            ui.separator();
+            ui.columns(2, |columns| {
+                draw_configuration(&mut columns[0], &mut self.state);
+                draw_results(&mut columns[1], &mut self.state);
+            });
+        });
+
+        if self.state.is_running() {
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+    }
+}
+
+fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
+    ui.heading("目标配置");
+    let domains = state.catalog().domains().to_vec();
+    let mut selected_domain = state.selected_domain_id().clone();
+    egui::ComboBox::from_label("秘境")
+        .selected_text(
+            domains
+                .iter()
+                .find(|domain| domain.id() == &selected_domain)
+                .map_or("", |domain| domain.name_zh()),
+        )
+        .show_ui(ui, |ui| {
+            for domain in &domains {
+                ui.selectable_value(&mut selected_domain, domain.id().clone(), domain.name_zh());
+            }
+        });
+    if selected_domain != *state.selected_domain_id() {
+        state.set_domain(selected_domain);
+    }
+
+    let domain = state
+        .catalog()
+        .domain(state.selected_domain_id())
+        .expect("selected domain must be in the catalog");
+    let mut selected_set = state.selected_set_id().clone();
+    egui::ComboBox::from_label("目标套装")
+        .selected_text(
+            domain
+                .sets()
+                .iter()
+                .find(|set| set.id() == &selected_set)
+                .map_or("", |set| set.name_zh()),
+        )
+        .show_ui(ui, |ui| {
+            for set in domain.sets() {
+                ui.selectable_value(&mut selected_set, set.id().clone(), set.name_zh());
+            }
+        });
+    if selected_set != *state.selected_set_id() {
+        state.set_target_set(selected_set);
+    }
+
+    ui.separator();
+    ui.label("五个部位的主属性");
+    for slot in Slot::ALL {
+        let mut selected_stat = state.main_stats().get(slot);
+        egui::ComboBox::from_label(slot.name_zh())
+            .selected_text(selected_stat.name_zh())
+            .show_ui(ui, |ui| {
+                for stat in legal_main_stats(slot) {
+                    ui.selectable_value(&mut selected_stat, *stat, stat.name_zh());
+                }
+            });
+        if selected_stat != state.main_stats().get(slot) {
+            state.set_main_stat(slot, selected_stat);
+        }
+    }
+
+    ui.separator();
+    ui.label("模拟参数");
+    ui.horizontal(|ui| {
+        ui.label("试验次数");
+        ui.text_edit_singleline(state.trial_count_input_mut());
+    });
+    ui.horizontal(|ui| {
+        ui.label("随机种子（可选）");
+        ui.text_edit_singleline(state.seed_input_mut());
+    });
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!state.is_running(), egui::Button::new("开始模拟"))
+            .clicked()
+        {
+            let _ = state.start_simulation();
+        }
+        if ui
+            .add_enabled(state.is_running(), egui::Button::new("取消"))
+            .clicked()
+        {
+            state.cancel_simulation();
+        }
+    });
+
+    if !state.validation_errors().is_empty() {
+        ui.colored_label(egui::Color32::LIGHT_RED, "配置存在无效选项");
+    }
+    if state.start_error().is_some() {
+        ui.colored_label(egui::Color32::LIGHT_RED, "模拟未启动，请检查输入");
+    }
+}
+
+fn draw_results(ui: &mut egui::Ui, state: &mut AppState) {
+    ui.heading("模拟结果");
+    if let Some(progress) = state.progress() {
+        ui.add(egui::ProgressBar::new(progress.fraction()).show_percentage());
+        ui.label(format!(
+            "进度：{}/{}",
+            progress.completed_trials(),
+            progress.total_trials()
+        ));
+    }
+
+    match state.status() {
+        RunStatus::Ready => ui.label("等待开始"),
+        RunStatus::Running => ui.label("模拟运行中"),
+        RunStatus::Completed => ui.label("模拟完成"),
+        RunStatus::Canceled => ui.label("模拟已取消"),
+    };
+
+    if let Some(statistics) = state.last_result() {
+        ui.separator();
+        ui.label(format!("平均树脂：{:.1}", statistics.mean_resin()));
+        ui.label(format!("中位数树脂：{:.1}", statistics.median_resin()));
+        ui.label(format!("75%分位树脂：{:.1}", statistics.p75_resin()));
+        ui.label(format!("90%分位树脂：{:.1}", statistics.p90_resin()));
+        ui.label(format!("平均秘境次数：{:.2}", statistics.mean_claims()));
+        ui.label(format!(
+            "平均值标准误：{:.2}",
+            statistics.standard_error_resin()
+        ));
+        ui.label(format!("完成试验：{}", statistics.completed_trials()));
+    }
+}
