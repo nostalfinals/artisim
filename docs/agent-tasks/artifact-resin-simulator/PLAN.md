@@ -80,7 +80,7 @@ A user can launch the native application, select a domain, one of its two sets, 
 - Deviations: None.
 
 ### Slice 2 — Target and validate whole-build enhanced substat baselines
-**Status:** Pending
+**Status:** Complete
 
 **Outcome**
 A user can select substats, enter fractional roll baselines, receive a deterministic reachability decision, and simulate actual visible-fourth-stat candidate filtering and +20 outcomes until some cross-slot candidate combination meets every baseline.
@@ -111,6 +111,12 @@ A user can select substats, enter fractional roll baselines, receive a determini
 
 **Dependencies**
 - Slice 1.
+
+**Result**
+- Completed work: Added exact rational substat baselines and roll normalization, weighted ten-stat generation with main-stat exclusion, three-/four-line +20 enhancement, visible locked-fourth candidate filtering, retained cross-slot candidate combination search, deterministic finite-roll reachability validation, rare-target warnings, and the ten-substat GUI controls while preserving the Slice 1 main-stat-only seeded path.
+- Validation: `cargo fmt --check`, `cargo test --all-targets substat`, `cargo test --all-targets feasibility`, `cargo test --all-targets combination`, `cargo test --all-targets simulation`, `cargo test --all-targets`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo build`, and `git diff --check` passed. High ten-stat reachability and large-baseline boundary regressions also passed.
+- Independent review: Round 1 found F1 (reachability state explosion), F2 (lexicographic rational ordering), and F3 (large-baseline overflow). Round 2 verified F2/F3 and required more F1 bounds; it found F4 (zero-contribution slots). Round 3 verified F2–F4 repairs but retained F1 latency and found F5 (Clippy). Added minimum-roll/remaining-capacity bounds and count-based memoized search, numeric rational ordering and checked scaling, unchanged-slot traversal, and the Clippy repair. Final local validation passed; post-Round-3 repairs were not independently re-reviewed because the three-round review limit was reached. Final dispositions: F1/F2/F3/F4/F5 fixed.
+- Deviations: None.
 
 ### Slice 3 — Complete a target with one configured off-set artifact
 **Status:** Pending

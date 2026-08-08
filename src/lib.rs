@@ -2,7 +2,9 @@ mod app;
 mod catalog;
 mod config;
 mod constants;
+mod feasibility;
 mod simulation;
+mod substats;
 
 pub use app::{AppState, ResinApp, RunStatus, StartError};
 pub use catalog::{
@@ -13,11 +15,20 @@ pub use config::{
     validate_target_config,
 };
 pub use constants::{
+    ARTIFACT_FOUR_LINE_WEIGHT, ARTIFACT_LINE_TOTAL_WEIGHT, ARTIFACT_THREE_LINE_WEIGHT,
     DEFAULT_TRIAL_COUNT, EXTRA_FIVE_STAR_TOTAL_WEIGHT, EXTRA_FIVE_STAR_WEIGHT, RESIN_PER_CLAIM,
-    legal_main_stats, main_stat_weights,
+    SUBSTAT_ROLL_TIER_TOTAL_WEIGHT, SUBSTAT_TYPE_WEIGHTS, legal_main_stats, main_stat_weights,
+};
+pub use feasibility::{
+    FeasibilityReport, attainable_roll_vectors, check_reachability, combination_feasible,
 };
 pub use simulation::{
-    AggregationError, ArtifactDrop, CancellationToken, CompletedStatistics, SimulationProgress,
-    SimulationResult, aggregate_claims, derive_trial_seed, run_simulation, sample_domain_artifact,
-    sample_domain_claim, simulate_trial,
+    AggregationError, ArtifactDrop, ArtifactError, CancellationToken, CompletedStatistics,
+    EnhancedArtifact, SimulationProgress, SimulationResult, SubstatRoll, aggregate_claims,
+    candidate_threshold, derive_trial_seed, enhance_artifact, run_simulation,
+    sample_domain_artifact, sample_domain_claim, sample_roll_tier, sample_substat_types,
+    simulate_trial,
+};
+pub use substats::{
+    Rational, RationalParseError, RollTier, Substat, SubstatBaselines, SubstatRollVector,
 };

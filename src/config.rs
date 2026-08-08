@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{ArtifactSetId, Catalog, DomainId};
 use crate::constants::legal_main_stats;
+use crate::substats::{Rational, Substat, SubstatBaselines};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,6 +145,8 @@ pub struct TargetConfig {
     domain_id: DomainId,
     target_set_id: ArtifactSetId,
     main_stats: SlotMainStats,
+    #[serde(default)]
+    substat_baselines: SubstatBaselines,
 }
 
 impl TargetConfig {
@@ -156,6 +159,21 @@ impl TargetConfig {
             domain_id: domain_id.into(),
             target_set_id: target_set_id.into(),
             main_stats,
+            substat_baselines: SubstatBaselines::empty(),
+        }
+    }
+
+    pub fn with_substat_baselines(
+        domain_id: impl Into<DomainId>,
+        target_set_id: impl Into<ArtifactSetId>,
+        main_stats: SlotMainStats,
+        substat_baselines: SubstatBaselines,
+    ) -> Self {
+        Self {
+            domain_id: domain_id.into(),
+            target_set_id: target_set_id.into(),
+            main_stats,
+            substat_baselines,
         }
     }
 
@@ -169,6 +187,18 @@ impl TargetConfig {
 
     pub fn main_stats(&self) -> SlotMainStats {
         self.main_stats
+    }
+
+    pub const fn substat_baselines(&self) -> SubstatBaselines {
+        self.substat_baselines
+    }
+
+    pub fn set_substat_baseline(&mut self, stat: Substat, baseline: Rational) {
+        self.substat_baselines.set(stat, baseline);
+    }
+
+    pub fn clear_substat_baseline(&mut self, stat: Substat) {
+        self.substat_baselines.clear(stat);
     }
 }
 
@@ -205,7 +235,26 @@ impl TrialRequest {
 pub enum ValidationError {
     UnknownDomain(DomainId),
     TargetSetNotInDomain(ArtifactSetId),
-    IllegalMainStat { slot: Slot, main_stat: MainStat },
+    IllegalMainStat {
+        slot: Slot,
+        main_stat: MainStat,
+    },
+    InvalidSubstatBaseline {
+        stat: Substat,
+        baseline: Rational,
+    },
+    InvalidSubstatBaselineInput {
+        stat: Substat,
+        input: String,
+    },
+    UnreachableSubstatBaseline {
+        stat: Substat,
+        baseline: Rational,
+        maximum: Rational,
+    },
+    UnreachableSubstatCombination {
+        stats: Vec<Substat>,
+    },
     TrialCountMustBePositive,
 }
 
@@ -215,6 +264,10 @@ impl ValidationError {
             Self::IllegalMainStat { slot, .. } => Some(*slot),
             Self::UnknownDomain(_)
             | Self::TargetSetNotInDomain(_)
+            | Self::InvalidSubstatBaseline { .. }
+            | Self::InvalidSubstatBaselineInput { .. }
+            | Self::UnreachableSubstatBaseline { .. }
+            | Self::UnreachableSubstatCombination { .. }
             | Self::TrialCountMustBePositive => None,
         }
     }
@@ -248,7 +301,47 @@ pub fn validate_target_config(
         }
     }
 
+    for (stat, baseline) in config.substat_baselines().iter() {
+        if !baseline.is_positive() {
+            errors.push(ValidationError::InvalidSubstatBaseline { stat, baseline });
+        }
+    }
+
+    if errors.is_empty() && !config.substat_baselines().is_empty() {
+        let report = crate::feasibility::check_reachability(config);
+        if !report.is_reachable() {
+            for (stat, baseline) in config.substat_baselines().iter() {
+                let maximum = report.maximum_for(stat);
+                if baseline > maximum {
+                    errors.push(ValidationError::UnreachableSubstatBaseline {
+                        stat,
+                        baseline,
+                        maximum,
+                    });
+                }
+            }
+            if errors.is_empty() {
+                errors.push(ValidationError::UnreachableSubstatCombination {
+                    stats: config
+                        .substat_baselines()
+                        .iter()
+                        .map(|(stat, _)| stat)
+                        .collect(),
+                });
+            }
+        }
+    }
+
     errors.is_empty().then_some(()).ok_or(errors)
+}
+
+impl ValidationError {
+    pub fn is_substat_reachability_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::UnreachableSubstatBaseline { .. } | Self::UnreachableSubstatCombination { .. }
+        )
+    }
 }
 
 pub(crate) fn validate_trial_request(

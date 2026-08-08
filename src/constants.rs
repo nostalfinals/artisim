@@ -1,4 +1,5 @@
 use crate::config::{MainStat, Slot};
+use crate::substats::Substat;
 
 pub const RESIN_PER_CLAIM: u32 = 20;
 pub const DOMAIN_SET_WEIGHT: u32 = 1;
@@ -14,6 +15,22 @@ pub const DOMAIN_SLOT_WEIGHTS: [(usize, u32); 5] = [
 pub const EXTRA_FIVE_STAR_WEIGHT: u32 = 13;
 pub const EXTRA_FIVE_STAR_TOTAL_WEIGHT: u32 = 200;
 pub const DEFAULT_TRIAL_COUNT: usize = 100_000;
+pub const ARTIFACT_THREE_LINE_WEIGHT: u32 = 80;
+pub const ARTIFACT_FOUR_LINE_WEIGHT: u32 = 20;
+pub const ARTIFACT_LINE_TOTAL_WEIGHT: u32 = 100;
+pub const SUBSTAT_ROLL_TIER_TOTAL_WEIGHT: u32 = 4;
+pub const SUBSTAT_TYPE_WEIGHTS: [(Substat, u32); Substat::COUNT] = [
+    (Substat::FlatHp, 6),
+    (Substat::FlatAtk, 6),
+    (Substat::FlatDef, 6),
+    (Substat::HpPercent, 4),
+    (Substat::AtkPercent, 4),
+    (Substat::DefPercent, 4),
+    (Substat::ElementalMastery, 4),
+    (Substat::EnergyRecharge, 4),
+    (Substat::CritRate, 3),
+    (Substat::CritDamage, 3),
+];
 
 const FLOWER_MAIN_STATS: [MainStat; 1] = [MainStat::FlatHp];
 const PLUME_MAIN_STATS: [MainStat; 1] = [MainStat::FlatAtk];

@@ -7,9 +7,11 @@ use eframe::egui;
 use crate::catalog::{ArtifactSetId, Catalog, DomainId};
 use crate::config::{MainStat, Slot, SlotMainStats, TargetConfig, TrialRequest, ValidationError};
 use crate::constants::{DEFAULT_TRIAL_COUNT, legal_main_stats};
+use crate::feasibility::check_reachability;
 use crate::simulation::{
     CancellationToken, CompletedStatistics, SimulationProgress, SimulationResult, run_simulation,
 };
+use crate::substats::{Rational, Substat, SubstatBaselines};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunStatus {
@@ -43,6 +45,9 @@ pub struct AppState {
     domain_id: DomainId,
     target_set_id: ArtifactSetId,
     main_stats: SlotMainStats,
+    substat_selected: [bool; Substat::COUNT],
+    substat_inputs: [String; Substat::COUNT],
+    warnings: Vec<Substat>,
     trial_count_input: String,
     seed_input: String,
     status: RunStatus,
@@ -67,6 +72,9 @@ impl AppState {
             domain_id,
             target_set_id,
             main_stats: SlotMainStats::default(),
+            substat_selected: [false; Substat::COUNT],
+            substat_inputs: std::array::from_fn(|_| "1.0".to_string()),
+            warnings: Vec::new(),
             trial_count_input: DEFAULT_TRIAL_COUNT.to_string(),
             seed_input: String::new(),
             status: RunStatus::Ready,
@@ -122,8 +130,7 @@ impl AppState {
         if let Some(domain) = self.catalog.domain(&domain_id) {
             self.domain_id = domain_id;
             self.target_set_id = domain.sets()[0].id().clone();
-            self.validation_errors.clear();
-            self.start_error = None;
+            self.clear_configuration_errors();
         }
     }
 
@@ -134,17 +141,54 @@ impl AppState {
             .is_some_and(|domain| domain.sets().iter().any(|set| set.id() == &target_set_id))
         {
             self.target_set_id = target_set_id;
-            self.validation_errors.clear();
-            self.start_error = None;
+            self.clear_configuration_errors();
         }
     }
 
     pub fn set_main_stat(&mut self, slot: Slot, main_stat: MainStat) {
         if legal_main_stats(slot).contains(&main_stat) {
             self.main_stats[slot] = main_stat;
-            self.validation_errors.clear();
-            self.start_error = None;
+            self.clear_configuration_errors();
         }
+    }
+
+    pub fn is_substat_selected(&self, stat: Substat) -> bool {
+        self.substat_selected[stat.index()]
+    }
+
+    pub fn set_substat_selected(&mut self, stat: Substat, selected: bool) {
+        self.substat_selected[stat.index()] = selected;
+        self.clear_configuration_errors();
+    }
+
+    pub fn substat_baseline_input(&self, stat: Substat) -> &str {
+        &self.substat_inputs[stat.index()]
+    }
+
+    pub fn substat_baseline_input_mut(&mut self, stat: Substat) -> &mut String {
+        &mut self.substat_inputs[stat.index()]
+    }
+
+    pub fn set_substat_baseline_input(&mut self, stat: Substat, value: impl Into<String>) {
+        self.substat_inputs[stat.index()] = value.into();
+        self.clear_configuration_errors();
+    }
+
+    pub fn substat_baselines(&self) -> SubstatBaselines {
+        let mut baselines = SubstatBaselines::empty();
+        for stat in Substat::ALL {
+            if self.is_substat_selected(stat)
+                && let Ok(value) = Rational::from_decimal_str(self.substat_baseline_input(stat))
+                && value.is_positive()
+            {
+                baselines.set(stat, value);
+            }
+        }
+        baselines
+    }
+
+    pub fn warnings(&self) -> &[Substat] {
+        &self.warnings
     }
 
     pub fn validation_errors(&self) -> &[ValidationError] {
@@ -169,6 +213,30 @@ impl AppState {
 
     pub fn last_result(&self) -> Option<&CompletedStatistics> {
         self.last_result.as_ref()
+    }
+
+    fn clear_configuration_errors(&mut self) {
+        self.validation_errors.clear();
+        self.start_error = None;
+        self.warnings.clear();
+    }
+
+    fn parse_substat_baselines(&self) -> Result<SubstatBaselines, Vec<ValidationError>> {
+        let mut baselines = SubstatBaselines::empty();
+        let mut errors = Vec::new();
+        for stat in Substat::ALL {
+            if !self.is_substat_selected(stat) {
+                continue;
+            }
+            match Rational::from_decimal_str(self.substat_baseline_input(stat)) {
+                Ok(value) => baselines.set(stat, value),
+                Err(_) => errors.push(ValidationError::InvalidSubstatBaselineInput {
+                    stat,
+                    input: self.substat_baseline_input(stat).to_string(),
+                }),
+            }
+        }
+        errors.is_empty().then_some(baselines).ok_or(errors)
     }
 
     pub fn start_simulation(&mut self) -> Result<(), StartError> {
@@ -199,10 +267,20 @@ impl AppState {
             }
         };
 
-        let config = TargetConfig::new(
+        let substat_baselines = match self.parse_substat_baselines() {
+            Ok(baselines) => baselines,
+            Err(errors) => {
+                self.validation_errors = errors.clone();
+                let error = StartError::Validation(errors);
+                self.start_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        let config = TargetConfig::with_substat_baselines(
             self.domain_id.clone(),
             self.target_set_id.clone(),
             self.main_stats,
+            substat_baselines,
         );
         if let Err(errors) = crate::validate_target_config(&self.catalog, &config) {
             self.validation_errors = errors.clone();
@@ -211,6 +289,7 @@ impl AppState {
             return Err(error);
         }
 
+        self.warnings = substat_warnings(&config);
         let request = TrialRequest::new(config, trial_count, seed);
         let cancellation = CancellationToken::new();
         let worker_cancellation = cancellation.clone();
@@ -288,6 +367,20 @@ impl Drop for AppState {
             running.cancellation.cancel();
         }
     }
+}
+
+fn substat_warnings(config: &TargetConfig) -> Vec<Substat> {
+    let report = check_reachability(config);
+    if !report.is_reachable() {
+        return Vec::new();
+    }
+    config
+        .substat_baselines()
+        .iter()
+        .filter_map(|(stat, baseline)| {
+            (baseline > report.maximum_for(stat) * Rational::new(4, 5)).then_some(stat)
+        })
+        .collect()
 }
 
 pub struct ResinApp {
@@ -385,6 +478,21 @@ fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     ui.separator();
+    ui.label("目标副属性（平均滚数）");
+    for stat in Substat::ALL {
+        let mut selected = state.is_substat_selected(stat);
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut selected, stat.name_zh()).changed() {
+                state.set_substat_selected(stat, selected);
+            }
+            let input = egui::TextEdit::singleline(state.substat_baseline_input_mut(stat))
+                .desired_width(72.0);
+            ui.add_enabled(selected, input);
+            ui.label("平均滚");
+        });
+    }
+
+    ui.separator();
     ui.label("模拟参数");
     ui.horizontal(|ui| {
         ui.label("试验次数");
@@ -411,6 +519,12 @@ fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
 
     if !state.validation_errors().is_empty() {
         ui.colored_label(egui::Color32::LIGHT_RED, "配置存在无效选项");
+        for error in state.validation_errors() {
+            ui.label(format!("{error:?}"));
+        }
+    }
+    if !state.warnings().is_empty() {
+        ui.colored_label(egui::Color32::YELLOW, "该目标可达但极其稀有");
     }
     if state.start_error().is_some() {
         ui.colored_label(egui::Color32::LIGHT_RED, "模拟未启动，请检查输入");
