@@ -10,7 +10,7 @@
 - [x] Slice 3 — Complete a target with one configured off-set artifact
 - [x] Slice 4 — Recycle rejected five-stars through the Artifact Strongbox
 - [x] Slice 5 — Refresh the catalog online with cache and bundled fallback
-- [ ] Slice 6 — Deliver the complete resilient desktop workflow
+- [x] Slice 6 — Deliver the complete resilient desktop workflow
 
 ## Current codebase state
 - The Git repository has no commits and no production source, package manifest, tests, or repository-specific instructions.
