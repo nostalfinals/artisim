@@ -1,9 +1,10 @@
 use std::time::{Duration, Instant};
 
 use artifact_resin_simulator::{
-    AppState, CancellationToken, MainStat, RESIN_PER_CLAIM, RunStatus, SimulationResult, Slot,
-    SlotMainStats, TargetConfig, TrialRequest, aggregate_claims, bundled_catalog, legal_main_stats,
-    run_simulation, sample_domain_artifact, sample_domain_claim, validate_target_config,
+    AppState, CancellationToken, MAX_THREAD_COUNT, MainStat, RESIN_PER_CLAIM, RunStatus,
+    SimulationResult, Slot, SlotMainStats, TargetConfig, TrialRequest, aggregate_claims,
+    bundled_catalog, default_thread_count, legal_main_stats, run_simulation,
+    sample_domain_artifact, sample_domain_claim, validate_target_config,
 };
 use rand::{SeedableRng, rngs::StdRng};
 
@@ -23,6 +24,11 @@ fn main_only_config() -> (artifact_resin_simulator::Catalog, TargetConfig) {
         ]),
     );
     (catalog, config)
+}
+
+#[test]
+fn default_thread_count_is_within_the_supported_range() {
+    assert!((1..=MAX_THREAD_COUNT).contains(&default_thread_count()));
 }
 
 #[test]
@@ -139,6 +145,26 @@ fn fixed_seed_reproduces_domain_claims_and_full_main_stat_run() {
         }
         SimulationResult::Canceled { .. } => panic!("fixed run should complete"),
     }
+}
+
+#[test]
+fn parallel_runs_reproduce_single_threaded_statistics() {
+    let (catalog, config) = main_only_config();
+    let single = run_simulation(
+        TrialRequest::new(config.clone(), 2048, Some(2024)).with_thread_count(1),
+        &catalog,
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .expect("request is valid");
+    let parallel = run_simulation(
+        TrialRequest::new(config, 2048, Some(2024)).with_thread_count(4),
+        &catalog,
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .expect("request is valid");
+    assert_eq!(single, parallel);
 }
 
 #[test]

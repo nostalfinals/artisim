@@ -58,6 +58,8 @@ pub struct PersistedConfiguration {
     off_set_value_inputs: [String; 4],
     trial_count_input: String,
     seed_input: String,
+    #[serde(default = "default_thread_count_input")]
+    thread_count_input: String,
 }
 
 impl PersistedConfiguration {
@@ -76,6 +78,7 @@ impl PersistedConfiguration {
         off_set_value_inputs: [String; 4],
         trial_count_input: String,
         seed_input: String,
+        thread_count_input: String,
     ) -> Self {
         Self {
             domain_id,
@@ -91,6 +94,7 @@ impl PersistedConfiguration {
             off_set_value_inputs,
             trial_count_input,
             seed_input,
+            thread_count_input,
         }
     }
 
@@ -144,6 +148,10 @@ impl PersistedConfiguration {
 
     pub fn seed_input(&self) -> &str {
         &self.seed_input
+    }
+
+    pub fn thread_count_input(&self) -> &str {
+        &self.thread_count_input
     }
 }
 
@@ -217,6 +225,10 @@ impl AppConfigStore {
         }
         write_result
     }
+}
+
+fn default_thread_count_input() -> String {
+    crate::simulation::default_thread_count().to_string()
 }
 
 #[derive(Serialize, Deserialize)]

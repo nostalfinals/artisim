@@ -1,7 +1,9 @@
+use std::ops::Range;
 use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
+use std::thread;
 use std::time::{Duration, Instant};
 
 use rand::{RngExt, SeedableRng, rng, rngs::StdRng};
@@ -14,8 +16,9 @@ use crate::config::{
 use crate::constants::{
     ARTIFACT_FOUR_LINE_WEIGHT, ARTIFACT_LINE_TOTAL_WEIGHT, ARTIFACT_THREE_LINE_WEIGHT,
     DOMAIN_SET_WEIGHTS, DOMAIN_SLOT_WEIGHTS, EXTRA_FIVE_STAR_TOTAL_WEIGHT, EXTRA_FIVE_STAR_WEIGHT,
-    RESIN_PER_CLAIM, STRONGBOX_ARTIFACT_FOUR_LINE_WEIGHT, STRONGBOX_ARTIFACT_THREE_LINE_WEIGHT,
-    SUBSTAT_ROLL_TIER_TOTAL_WEIGHT, SUBSTAT_TYPE_WEIGHTS, main_stat_weights,
+    MAX_THREAD_COUNT, RESIN_PER_CLAIM, STRONGBOX_ARTIFACT_FOUR_LINE_WEIGHT,
+    STRONGBOX_ARTIFACT_THREE_LINE_WEIGHT, SUBSTAT_ROLL_TIER_TOTAL_WEIGHT, SUBSTAT_TYPE_WEIGHTS,
+    main_stat_weights,
 };
 use crate::feasibility::combination_feasible_with_off_set;
 use crate::substats::{Rational, RollTier, Substat, SubstatBaselines, SubstatRollVector};
@@ -681,48 +684,63 @@ where
         .expect("validated domain must be present");
     let total_trials = request.trial_count();
     let base_seed = request.seed().unwrap_or_else(random_seed);
-    // Avoid reserving hundreds of megabytes before a large job has even observed
-    // cancellation. The vector grows normally for ordinary runs.
-    let mut claims = Vec::with_capacity(total_trials.min(16_384));
-    let progress_interval = (total_trials / 100).max(1);
-    let mut last_progress_report = Instant::now();
+    let thread_count = effective_thread_count(request.thread_count(), total_trials);
 
     report_progress(SimulationProgress::new(0, total_trials));
-    for trial_index in 0..total_trials {
-        if cancellation.is_cancelled() {
-            return Ok(SimulationResult::Canceled {
-                completed_trials: trial_index,
-            });
-        }
 
-        let trial_seed = derive_trial_seed(base_seed, trial_index);
-        let mut rng = StdRng::seed_from_u64(trial_seed);
-        let trial_claims =
-            match simulate_one_trial(&mut rng, domain, request.config(), cancellation) {
-                Some(claims) => claims,
-                None => {
-                    return Ok(SimulationResult::Canceled {
-                        completed_trials: trial_index,
-                    });
+    // Trials draw from deterministic per-index streams (derive_trial_seed), so a
+    // trial's outcome never depends on which worker runs it or on scheduling
+    // order. Splitting the index range across workers therefore yields exactly the
+    // same completed sample set, and the same aggregate statistics, as a serial
+    // run. Avoid reserving hundreds of megabytes before a large job has even
+    // observed cancellation; each worker's vector grows naturally.
+    let claims = Mutex::new(Vec::with_capacity(total_trials.min(16_384)));
+    let completed = AtomicUsize::new(0);
+    let finished_workers = AtomicUsize::new(0);
+
+    thread::scope(|scope| {
+        for chunk in trial_chunks(total_trials, thread_count) {
+            scope.spawn(|| {
+                let mut local_claims = Vec::new();
+                for trial_index in chunk {
+                    if cancellation.is_cancelled() {
+                        break;
+                    }
+                    let trial_seed = derive_trial_seed(base_seed, trial_index);
+                    let mut rng = StdRng::seed_from_u64(trial_seed);
+                    let Some(trial_claims) =
+                        simulate_one_trial(&mut rng, domain, request.config(), cancellation)
+                    else {
+                        break;
+                    };
+                    local_claims.push(trial_claims);
+                    completed.fetch_add(1, Ordering::Relaxed);
                 }
-            };
-        if cancellation.is_cancelled() {
-            return Ok(SimulationResult::Canceled {
-                completed_trials: trial_index,
+                claims
+                    .lock()
+                    .expect("claims lock is not poisoned")
+                    .extend(local_claims);
+                finished_workers.fetch_add(1, Ordering::Relaxed);
             });
         }
-        claims.push(trial_claims);
 
-        let completed_trials = trial_index + 1;
-        if completed_trials == total_trials
-            || (completed_trials % progress_interval == 0
-                && last_progress_report.elapsed() >= PROGRESS_REPORT_INTERVAL)
-        {
-            report_progress(SimulationProgress::new(completed_trials, total_trials));
-            last_progress_report = Instant::now();
+        // The calling thread owns progress reporting while the workers run, so
+        // the report callback stays on a single thread and never blocks workers.
+        let mut last_progress_report = Instant::now();
+        while finished_workers.load(Ordering::Relaxed) < thread_count {
+            let completed_trials = completed.load(Ordering::Relaxed);
+            if completed_trials == total_trials
+                || (completed_trials > 0
+                    && last_progress_report.elapsed() >= PROGRESS_REPORT_INTERVAL)
+            {
+                report_progress(SimulationProgress::new(completed_trials, total_trials));
+                last_progress_report = Instant::now();
+            }
+            thread::sleep(PROGRESS_REPORT_INTERVAL);
         }
-    }
+    });
 
+    let claims = claims.into_inner().expect("claims lock is not poisoned");
     if cancellation.is_cancelled() {
         return Ok(SimulationResult::Canceled {
             completed_trials: claims.len(),
@@ -937,4 +955,33 @@ fn retained_candidates_meet_baselines(
 
 fn random_seed() -> u64 {
     rng().random()
+}
+
+/// Half the machine's logical CPU count, at least one worker. This is the default
+/// worker count used when a request does not specify one.
+pub fn default_thread_count() -> usize {
+    thread::available_parallelism()
+        .map(|count| count.get() / 2)
+        .unwrap_or(1)
+        .clamp(1, MAX_THREAD_COUNT)
+}
+
+fn effective_thread_count(requested: Option<usize>, total_trials: usize) -> usize {
+    requested
+        .unwrap_or_else(default_thread_count)
+        .clamp(1, MAX_THREAD_COUNT)
+        .min(total_trials)
+}
+
+/// Splits `[0, total_trials)` into `thread_count` contiguous index ranges, with
+/// the remainder spread over the first chunks so every chunk is non-empty when
+/// possible.
+fn trial_chunks(total_trials: usize, thread_count: usize) -> impl Iterator<Item = Range<usize>> {
+    let base = total_trials / thread_count;
+    let extra = total_trials % thread_count;
+    (0..thread_count).map(move |worker| {
+        let start = worker * base + worker.min(extra);
+        let end = start + base + usize::from(worker < extra);
+        start..end
+    })
 }

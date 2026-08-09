@@ -15,6 +15,7 @@ pub const DOMAIN_SLOT_WEIGHTS: [(usize, u32); 5] = [
 pub const EXTRA_FIVE_STAR_WEIGHT: u32 = 13;
 pub const EXTRA_FIVE_STAR_TOTAL_WEIGHT: u32 = 200;
 pub const DEFAULT_TRIAL_COUNT: usize = 100_000;
+pub const MAX_THREAD_COUNT: usize = 256;
 pub const ARTIFACT_THREE_LINE_WEIGHT: u32 = 80;
 pub const ARTIFACT_FOUR_LINE_WEIGHT: u32 = 20;
 pub const ARTIFACT_LINE_TOTAL_WEIGHT: u32 = 100;

@@ -28,8 +28,8 @@ pub use config::{
 };
 pub use constants::{
     ARTIFACT_FOUR_LINE_WEIGHT, ARTIFACT_LINE_TOTAL_WEIGHT, ARTIFACT_THREE_LINE_WEIGHT,
-    DEFAULT_TRIAL_COUNT, EXTRA_FIVE_STAR_TOTAL_WEIGHT, EXTRA_FIVE_STAR_WEIGHT, RESIN_PER_CLAIM,
-    STRONGBOX_ARTIFACT_FOUR_LINE_WEIGHT, STRONGBOX_ARTIFACT_THREE_LINE_WEIGHT,
+    DEFAULT_TRIAL_COUNT, EXTRA_FIVE_STAR_TOTAL_WEIGHT, EXTRA_FIVE_STAR_WEIGHT, MAX_THREAD_COUNT,
+    RESIN_PER_CLAIM, STRONGBOX_ARTIFACT_FOUR_LINE_WEIGHT, STRONGBOX_ARTIFACT_THREE_LINE_WEIGHT,
     SUBSTAT_ROLL_TIER_TOTAL_WEIGHT, SUBSTAT_TYPE_WEIGHTS, legal_main_stats, main_stat_weights,
 };
 pub use feasibility::{
@@ -43,9 +43,9 @@ pub use persistence::{
 pub use simulation::{
     AggregationError, ArtifactDrop, ArtifactError, CancellationToken, CompletedStatistics,
     EnhancedArtifact, SimulationProgress, SimulationResult, StrongboxMaterialPool, SubstatRoll,
-    aggregate_claims, candidate_threshold, derive_trial_seed, enhance_artifact, run_simulation,
-    sample_domain_artifact, sample_domain_claim, sample_roll_tier, sample_strongbox_artifact,
-    sample_substat_types, simulate_trial,
+    aggregate_claims, candidate_threshold, default_thread_count, derive_trial_seed,
+    enhance_artifact, run_simulation, sample_domain_artifact, sample_domain_claim,
+    sample_roll_tier, sample_strongbox_artifact, sample_substat_types, simulate_trial,
 };
 pub use substats::{
     Rational, RationalParseError, RollTier, Substat, SubstatBaselines, SubstatRollVector,

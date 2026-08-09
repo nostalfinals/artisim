@@ -13,11 +13,12 @@ use crate::config::validate_target_config;
 use crate::config::{
     MainStat, OffSetArtifact, Slot, SlotMainStats, TargetConfig, TrialRequest, ValidationError,
 };
-use crate::constants::{DEFAULT_TRIAL_COUNT, legal_main_stats};
+use crate::constants::{DEFAULT_TRIAL_COUNT, MAX_THREAD_COUNT, legal_main_stats};
 use crate::feasibility::check_reachability;
 use crate::persistence::{AppConfigError, AppConfigStore, PersistedConfiguration};
 use crate::simulation::{
-    CancellationToken, CompletedStatistics, SimulationProgress, SimulationResult, run_simulation,
+    CancellationToken, CompletedStatistics, SimulationProgress, SimulationResult,
+    default_thread_count, run_simulation,
 };
 use crate::substats::{Rational, Substat, SubstatBaselines};
 
@@ -37,6 +38,8 @@ pub enum StartError {
     InvalidTrialCount,
     TrialCountOutOfRange { maximum: usize },
     InvalidSeed,
+    InvalidThreadCount,
+    ThreadCountOutOfRange { maximum: usize },
     Validation(Vec<ValidationError>),
 }
 
@@ -104,6 +107,7 @@ pub struct AppState {
     warnings: Vec<Substat>,
     trial_count_input: String,
     seed_input: String,
+    thread_count_input: String,
     status: RunStatus,
     progress: Option<SimulationProgress>,
     last_result: Option<CompletedStatistics>,
@@ -175,6 +179,7 @@ impl AppState {
             warnings: Vec::new(),
             trial_count_input: DEFAULT_TRIAL_COUNT.to_string(),
             seed_input: String::new(),
+            thread_count_input: default_thread_count().to_string(),
             status: RunStatus::Ready,
             progress: None,
             last_result: None,
@@ -264,6 +269,7 @@ impl AppState {
             self.off_set_value_inputs.clone(),
             self.trial_count_input.clone(),
             self.seed_input.clone(),
+            self.thread_count_input.clone(),
         )
     }
 
@@ -363,6 +369,10 @@ impl AppState {
         &self.seed_input
     }
 
+    pub fn thread_count_input(&self) -> &str {
+        &self.thread_count_input
+    }
+
     pub fn set_trial_count_input(&mut self, value: impl Into<String>) {
         let value = value.into();
         if self.trial_count_input != value {
@@ -375,6 +385,14 @@ impl AppState {
         let value = value.into();
         if self.seed_input != value {
             self.seed_input = value;
+            self.configuration_changed();
+        }
+    }
+
+    pub fn set_thread_count_input(&mut self, value: impl Into<String>) {
+        let value = value.into();
+        if self.thread_count_input != value {
+            self.thread_count_input = value;
             self.configuration_changed();
         }
     }
@@ -510,6 +528,23 @@ impl AppState {
         }
     }
 
+    fn parse_thread_count(&self) -> Result<Option<usize>, StartError> {
+        let input = self.thread_count_input.trim();
+        if input.is_empty() {
+            // An empty input keeps the machine-derived default (half the logical
+            // CPU count).
+            return Ok(None);
+        }
+        match input.parse::<u64>() {
+            Ok(count) if count > 0 && count <= MAX_THREAD_COUNT as u64 => Ok(Some(count as usize)),
+            Ok(0) => Err(StartError::InvalidThreadCount),
+            Ok(_) => Err(StartError::ThreadCountOutOfRange {
+                maximum: MAX_THREAD_COUNT,
+            }),
+            Err(_) => Err(StartError::InvalidThreadCount),
+        }
+    }
+
     fn build_target_config(
         &self,
         substat_baselines: SubstatBaselines,
@@ -536,7 +571,10 @@ impl AppState {
         let Some(store) = self.config_store.clone() else {
             return;
         };
-        if self.parse_trial_count().is_err() || self.parse_seed().is_err() {
+        if self.parse_trial_count().is_err()
+            || self.parse_seed().is_err()
+            || self.parse_thread_count().is_err()
+        {
             return;
         }
         if self.current_valid_target_config().is_err() {
@@ -562,6 +600,7 @@ impl AppState {
         self.off_set_value_inputs = configuration.off_set_value_inputs().clone();
         self.trial_count_input = configuration.trial_count_input().to_string();
         self.seed_input = configuration.seed_input().to_string();
+        self.thread_count_input = configuration.thread_count_input().to_string();
     }
 
     fn restore_configuration(&mut self, configuration: PersistedConfiguration) -> bool {
@@ -588,6 +627,7 @@ impl AppState {
             .is_none_or(|count| count == 0 || count > MAX_TRIAL_COUNT as u64)
             || (!configuration.seed_input().trim().is_empty()
                 && configuration.seed_input().trim().parse::<u64>().is_err())
+            || invalid_thread_count_input(configuration.thread_count_input())
         {
             return false;
         }
@@ -758,6 +798,13 @@ impl AppState {
                 return Err(error);
             }
         };
+        let thread_count = match self.parse_thread_count() {
+            Ok(thread_count) => thread_count,
+            Err(error) => {
+                self.start_error = Some(error.clone());
+                return Err(error);
+            }
+        };
 
         let substat_baselines = match self.parse_substat_baselines() {
             Ok(baselines) => baselines,
@@ -787,7 +834,10 @@ impl AppState {
 
         self.warnings = substat_warnings(&config);
         self.persist_configuration_if_valid();
-        let request = TrialRequest::new(config, trial_count, seed);
+        let mut request = TrialRequest::new(config, trial_count, seed);
+        if let Some(thread_count) = thread_count {
+            request = request.with_thread_count(thread_count);
+        }
         let cancellation = CancellationToken::new();
         let worker_cancellation = cancellation.clone();
         let catalog = Arc::clone(&self.catalog);
@@ -913,6 +963,14 @@ impl Drop for AppState {
         }
         self.persist_configuration_if_valid();
     }
+}
+
+fn invalid_thread_count_input(input: &str) -> bool {
+    let input = input.trim();
+    !input.is_empty()
+        && !input
+            .parse::<u64>()
+            .is_ok_and(|count| count > 0 && count <= MAX_THREAD_COUNT as u64)
 }
 
 fn substat_warnings(config: &TargetConfig) -> Vec<Substat> {
@@ -1233,6 +1291,23 @@ fn draw_configuration(ui: &mut egui::Ui, state: &mut AppState) {
         .changed()
     {
         state.set_seed_input(seed);
+    }
+    let mut thread_count = state.thread_count_input().to_string();
+    if ui
+        .horizontal(|ui| {
+            ui.label(format!(
+                "CPU 线程数（1–{MAX_THREAD_COUNT}，默认机器线程数一半）"
+            ));
+            ui.add(
+                egui::TextEdit::singleline(&mut thread_count)
+                    .desired_width(120.0)
+                    .hint_text(default_thread_count().to_string()),
+            )
+        })
+        .inner
+        .changed()
+    {
+        state.set_thread_count_input(thread_count);
     }
     ui.horizontal(|ui| {
         if ui

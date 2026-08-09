@@ -366,6 +366,8 @@ pub struct TrialRequest {
     config: TargetConfig,
     trial_count: usize,
     seed: Option<u64>,
+    #[serde(default)]
+    thread_count: Option<usize>,
 }
 
 impl TrialRequest {
@@ -374,7 +376,15 @@ impl TrialRequest {
             config,
             trial_count,
             seed,
+            thread_count: None,
         }
+    }
+
+    /// Overrides the worker thread count; `None` uses the default of half the
+    /// machine's logical CPU count.
+    pub fn with_thread_count(mut self, thread_count: usize) -> Self {
+        self.thread_count = Some(thread_count);
+        self
     }
 
     pub fn config(&self) -> &TargetConfig {
@@ -387,6 +397,10 @@ impl TrialRequest {
 
     pub fn seed(&self) -> Option<u64> {
         self.seed
+    }
+
+    pub fn thread_count(&self) -> Option<usize> {
+        self.thread_count
     }
 }
 
