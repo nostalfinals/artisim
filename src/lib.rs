@@ -4,6 +4,7 @@ mod catalog_refresh;
 mod config;
 mod constants;
 mod feasibility;
+mod fonts;
 mod persistence;
 mod simulation;
 mod substats;
@@ -35,6 +36,7 @@ pub use feasibility::{
     FeasibilityReport, attainable_roll_vectors, check_reachability, combination_feasible,
     combination_feasible_with_off_set, combination_feasible_with_offset,
 };
+pub use fonts::install_chinese_font;
 pub use persistence::{
     AppConfigError, AppConfigStore, CONFIG_FILE_NAME, ConfigurationStore, PersistedConfiguration,
 };

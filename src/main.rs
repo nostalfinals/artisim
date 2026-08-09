@@ -1,4 +1,6 @@
-use artifact_resin_simulator::{AppConfigStore, ResinApp, load_default_catalog};
+use artifact_resin_simulator::{
+    AppConfigStore, ResinApp, install_chinese_font, load_default_catalog,
+};
 
 fn main() -> eframe::Result {
     let loaded_catalog = load_default_catalog().expect("bundled catalog must be valid");
@@ -21,6 +23,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "原神圣遗物树脂模拟器",
         native_options,
-        Box::new(move |_creation_context| Ok(Box::new(app))),
+        Box::new(move |creation_context| {
+            install_chinese_font(&creation_context.egui_ctx);
+            Ok(Box::new(app))
+        }),
     )
 }

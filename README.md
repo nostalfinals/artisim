@@ -19,7 +19,9 @@ git diff --check
 The automated suite is headless and does not require a display server or the live API.
 The optimized build is the strongest automated substitute for manually opening the
 native window; final visual behavior should still be checked on a desktop when one is
-available.
+available. The application bundles Noto Sans CJK SC so Chinese labels render independently
+of fonts installed on the host system. The font is licensed under the SIL Open Font License
+1.1; see `assets/fonts/OFL.txt`.
 
 ## Model boundaries
 
